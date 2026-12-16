@@ -48,7 +48,7 @@ func (f feishu) Send(ctx context.Context, c card) error {
 					map[string]any{
 						"tag":  "button",
 						"type": "default",
-						"text": map[string]string{"tag": "plain_text", "content": "查看动态"},
+						"text": map[string]string{"tag": "plain_text", "content": "查看当前动态"},
 						"url":  c.Link,
 					},
 				}},
