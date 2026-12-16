@@ -35,7 +35,7 @@ func TestSpaceFeedKeepsPinnedPost(t *testing.T) {
 		t.Fatalf("%v %+v", err, full)
 	}
 	card := buildCard("呆咪", true, full[0], post{})
-	if !strings.Contains(card.Body, "**国家队这几天在保科技**") || !strings.Contains(card.Body, "2026-12-16 11:32") {
+	if !strings.Contains(card.Body, "**国家队这几天在保科技**") || !strings.Contains(card.Footer, "2026-12-16 11:32") {
 		t.Fatalf("card %s", card.Body)
 	}
 	video := []byte(`{"data":{"items":[{"id_str":"9","type":"DYNAMIC_TYPE_AV","basic":{"comment_type":1,"comment_id_str":"55"},"modules":{"module_author":{"pub_ts":1797328440},"module_dynamic":{"major":{"type":"MAJOR_TYPE_ARCHIVE","archive":{"title":"一条视频","desc":"简介","cover":"https://i0.hdslb.com/a.jpg","duration":1821,"bvid":"BV1xx"}}}}}]}}`)
@@ -44,7 +44,7 @@ func TestSpaceFeedKeepsPinnedPost(t *testing.T) {
 		t.Fatalf("%v %+v", err, got)
 	}
 	shown := buildCard("呆咪", true, got[0], post{})
-	if !strings.Contains(shown.Title, "发布了新视频") || shown.Button != "点击观看" || !shown.Primary || !strings.Contains(shown.Body, "视频时长：30:21") || shown.Images[0] != "https://i0.hdslb.com/a.jpg" {
+	if !strings.Contains(shown.Title, "发布了新视频") || shown.Button != "点击观看" || !shown.Primary || !strings.Contains(shown.Footer, "视频时长：30:21") || shown.Images[0] != "https://i0.hdslb.com/a.jpg" {
 		t.Fatalf("%+v", shown)
 	}
 }
@@ -97,7 +97,7 @@ func TestEditCardMatchesObservedPost(t *testing.T) {
 	if !strings.Contains(got.Body, "<font color='red'>导致嫁不出去") {
 		t.Fatalf("missing deletion: %s", got.Body)
 	}
-	if !strings.Contains(got.Body, "2026-12-10 12:17") {
+	if !strings.Contains(got.Footer, "2026-12-10 12:17") {
 		t.Fatalf("time: %s", got.Body)
 	}
 }

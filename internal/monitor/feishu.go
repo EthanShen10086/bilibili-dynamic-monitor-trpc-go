@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -60,6 +61,9 @@ func (f feishu) Send(ctx context.Context, c card) error {
 			"mode":    "fit_horizontal",
 			"preview": true,
 		})
+	}
+	if strings.TrimSpace(c.Footer) != "" {
+		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Footer}})
 	}
 	elements = append(elements,
 		map[string]any{"tag": "hr"},
@@ -140,8 +144,8 @@ func (f feishu) imageKeys(ctx context.Context, urls []string) ([]string, error) 
 	if len(urls) == 0 || f.AppID == "" || f.AppSecret == "" {
 		return nil, nil
 	}
-	if len(urls) > 4 {
-		urls = urls[:4]
+	if len(urls) > 9 {
+		urls = urls[:9]
 	}
 	token, err := f.tenantToken(ctx)
 	if err != nil {

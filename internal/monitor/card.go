@@ -53,6 +53,7 @@ type card struct {
 	Body     string
 	Link     string
 	Images   []string
+	Footer   string
 	Button   string
 	Primary  bool
 }
@@ -103,12 +104,15 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if len([]rune(c.Body)) > 3500 {
 		c.Body = string([]rune(c.Body)[:3500]) + "…"
 	}
-	when := current.When()
-	if when != "" {
-		c.Body += "\n\n🕐 " + escapeLark(when)
+	if when := current.When(); when != "" {
+		c.Footer = "🕐 " + escapeLark(when)
 	}
 	if strings.Contains(current.PubLabel, "编辑") && fresh {
-		c.Body += "（看到时已经编辑过）"
+		c.Footer += "（看到时已经编辑过）"
+	}
+	if !fresh {
+		c.Button = "查看当前动态"
+		c.Primary = true
 	}
 	return c
 }
@@ -116,22 +120,28 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 func buildVideoCard(name string, current post) card {
 	lead, rest := splitLead(current.Text)
 	body := escapeLark(current.Text)
+	footer := ""
 	if lead != "" {
 		body = "**" + escapeLark(lead) + "**"
-		if rest != "" {
-			body += "\n\n" + escapeLark(rest)
-		}
+		footer = escapeLark(rest)
 	}
 	if when := current.When(); when != "" {
-		body += "\n\n发布时间：" + escapeLark(when)
+		if footer != "" {
+			footer += "\n\n"
+		}
+		footer += "发布时间：" + escapeLark(when)
 	}
 	if length := formatDuration(current.Duration); length != "" {
-		body += "\n视频时长：" + length
+		if footer != "" {
+			footer += "\n"
+		}
+		footer += "视频时长：" + length
 	}
 	return card{
 		Template: "blue",
 		Title:    "📢 " + name + " 发布了新视频",
 		Body:     body,
+		Footer:   footer,
 		Link:     current.Link(),
 		Images:   current.Images,
 		Button:   "点击观看",
