@@ -1,18 +1,27 @@
 package monitor
 
 import (
+	"strconv"
 	"strings"
 	"time"
 )
 
 type post struct {
-	ID       string
-	Author   string
-	PubTS    int64
-	PubLabel string
-	Text     string
-	Images   []string
-	Summary  string
+	ID          string
+	Author      string
+	PubTS       int64
+	PubLabel    string
+	Text        string
+	Images      []string
+	Summary     string
+	CommentType int
+	CommentID   string
+	PinRPID     string
+	PinUser     string
+	PinText     string
+	PinLikes    int
+	PinReplies  int
+	PinAt       int64
 }
 
 func (p post) Link() string {
@@ -88,4 +97,28 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 		c.Body += "\n\n[查看配图](" + current.Images[0] + ")"
 	}
 	return c
+}
+
+func buildPinCard(displayName string, current post) card {
+	name := displayName
+	if name == "" {
+		name = current.Author
+	}
+	if name == "" {
+		name = "博主"
+	}
+	when := ""
+	if current.PinAt > 0 {
+		when = time.Unix(current.PinAt, 0).In(time.FixedZone("Asia/Shanghai", 8*60*60)).Format("2006-01-02 15:04")
+	}
+	body := escapeLark(current.PinText) + "\n\n评论者：" + escapeLark(current.PinUser) + " | 👍 " + strconv.Itoa(current.PinLikes) + " | 💬 " + strconv.Itoa(current.PinReplies)
+	if when != "" {
+		body += "\n\n🕐 " + when
+	}
+	return card{
+		Template: "orange",
+		Title:    "📌 " + name + " 的动态有新置顶评论",
+		Body:     body,
+		Link:     current.Link(),
+	}
 }

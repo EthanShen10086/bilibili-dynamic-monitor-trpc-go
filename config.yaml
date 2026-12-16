@@ -7,6 +7,8 @@ bilibili:
   # 列表摘要不变时，仍定期回读最新几条详情，用来发现后半段被编辑。
   detail_refresh_count: 3
   detail_refresh_seconds: 180
+  # 最近几条即使正文没变，也检查 UP 主置顶评论。
+  pin_check_count: 8
   # 空库首次启动只记基线，不补发。需要补发时用命令 catchup。
   catchup_since: ""
   catchup_limit: 20

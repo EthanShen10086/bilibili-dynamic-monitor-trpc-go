@@ -171,17 +171,16 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		return post{}, err
 	}
 	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
-	if ok && !refresh && known.Hash == known.NotifiedHash && item.Summary != "" && item.Summary == known.Summary {
+	unchanged := ok && known.Hash == known.NotifiedHash && item.Summary != "" && item.Summary == known.Summary
+	pinOnly := unchanged && !refresh && index < a.Config.PinCheckCount && known.CommentID != "" && a.now().Sub(known.PinChecked) >= a.Config.DetailRefreshEvery
+	if unchanged && !refresh && !pinOnly && known.CommentID != "" {
 		return known.post, nil
 	}
-	if a.Delay > 0 {
-		timer := time.NewTimer(a.Delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return post{}, ctx.Err()
-		case <-timer.C:
-		}
+	if pinOnly {
+		return a.syncPin(ctx, known, first)
+	}
+	if err := a.pause(ctx); err != nil {
+		return post{}, err
 	}
 	current, err := a.Source.Detail(ctx, item.ID)
 	if err != nil {
@@ -190,26 +189,102 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	if item.Summary != "" {
 		current.Summary = item.Summary
 	}
-	currentHash := fingerprint(current)
-	saved := row{post: current, Hash: currentHash, DetailAt: a.now(), NotifiedHash: currentHash}
+	if err := a.fillPin(ctx, &current); err != nil {
+		return post{}, err
+	}
+	return a.storePost(current, known, ok, first)
+}
+
+func (a *app) syncPin(ctx context.Context, known row, first bool) (post, error) {
+	if err := a.pause(ctx); err != nil {
+		return post{}, err
+	}
+	current := known.post
+	if err := a.fillPin(ctx, &current); err != nil {
+		return post{}, err
+	}
+	return a.storePost(current, known, true, first)
+}
+
+func (a *app) pause(ctx context.Context) error {
+	if a.Delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(a.Delay)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (a *app) fillPin(ctx context.Context, current *post) error {
+	info, ok, err := a.Source.Pin(ctx, current.CommentType, current.CommentID)
+	if err != nil {
+		return err
+	}
+	current.PinRPID, current.PinUser, current.PinText = "", "", ""
+	current.PinLikes, current.PinReplies, current.PinAt = 0, 0, 0
 	if !ok {
-		if !first {
-			saved.NotifiedHash = ""
-			if err := a.Store.Save(saved); err != nil {
-				return post{}, err
-			}
-			return current, a.Store.Enqueue(true, current, post{})
+		return nil
+	}
+	current.PinRPID = info.RPID
+	current.PinUser = info.User
+	current.PinText = info.Text
+	current.PinLikes = info.Likes
+	current.PinReplies = info.Replies
+	current.PinAt = info.At
+	return nil
+}
+
+func (a *app) storePost(current post, known row, existed, first bool) (post, error) {
+	now := a.now()
+	hash := fingerprint(current)
+	saved := row{post: current, Hash: hash, DetailAt: now, PinChecked: now}
+	if !existed {
+		if first {
+			saved.NotifiedHash = hash
+			saved.PinNotified = current.PinRPID
+			return current, a.Store.Save(saved)
 		}
-		return current, a.Store.Save(saved)
+		if err := a.Store.Save(saved); err != nil {
+			return post{}, err
+		}
+		if err := a.Store.Enqueue("new", current, post{}); err != nil {
+			return post{}, err
+		}
+		if current.PinRPID != "" {
+			return current, a.Store.Enqueue("pin", current, post{})
+		}
+		return current, nil
 	}
 	saved.NotifiedHash = known.NotifiedHash
-	if currentHash == known.NotifiedHash {
+	saved.PinNotified = known.PinNotified
+	textChanged := hash != known.Hash
+	pinChanged := current.PinRPID != "" && current.PinRPID != known.PinNotified
+	if !textChanged && !pinChanged {
 		return current, a.Store.Save(saved)
 	}
 	if err := a.Store.Save(saved); err != nil {
 		return post{}, err
 	}
-	return current, a.Store.Enqueue(false, current, known.post)
+	if textChanged {
+		kind := "edit"
+		if known.NotifiedHash == "" {
+			kind = "new"
+		}
+		if err := a.Store.Enqueue(kind, current, known.post); err != nil {
+			return post{}, err
+		}
+	}
+	if pinChanged && !first {
+		if err := a.Store.Enqueue("pin", current, post{}); err != nil {
+			return post{}, err
+		}
+	}
+	return current, nil
 }
 
 func (a *app) flush(ctx context.Context) error {
@@ -224,10 +299,16 @@ func (a *app) flush(ctx context.Context) error {
 		return fmt.Errorf("有 %d 条动态待发送，还没有配置飞书 Webhook", len(jobs))
 	}
 	for _, j := range jobs {
-		if err := a.Send.Send(ctx, buildCard(a.Config.Name(j.Current.Author), j.Fresh, j.Current, j.Previous)); err != nil {
+		var note card
+		if j.Kind == "pin" {
+			note = buildPinCard(a.Config.Name(j.Current.Author), j.Current)
+		} else {
+			note = buildCard(a.Config.Name(j.Current.Author), j.Kind == "new", j.Current, j.Previous)
+		}
+		if err := a.Send.Send(ctx, note); err != nil {
 			return err
 		}
-		if err := a.Store.Ack(j.Current.ID, fingerprint(j.Current)); err != nil {
+		if err := a.Store.Ack(j.Current.ID, j.Kind, fingerprint(j.Current), j.Current.PinRPID); err != nil {
 			return err
 		}
 	}

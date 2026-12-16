@@ -17,7 +17,9 @@ type row struct {
 	post
 	Hash         string
 	NotifiedHash string
+	PinNotified  string
 	DetailAt     time.Time
+	PinChecked   time.Time
 }
 
 type store struct {
@@ -67,16 +69,99 @@ CREATE TABLE IF NOT EXISTS meta (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL
 );`)
+	if err != nil {
+		return err
+	}
+	for _, col := range []struct{ name, def string }{
+		{"comment_type", "INTEGER NOT NULL DEFAULT 0"},
+		{"comment_id", "TEXT NOT NULL DEFAULT ''"},
+		{"pin_rpid", "TEXT NOT NULL DEFAULT ''"},
+		{"pin_user", "TEXT NOT NULL DEFAULT ''"},
+		{"pin_text", "TEXT NOT NULL DEFAULT ''"},
+		{"pin_likes", "INTEGER NOT NULL DEFAULT 0"},
+		{"pin_replies", "INTEGER NOT NULL DEFAULT 0"},
+		{"pin_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"pin_notified", "TEXT NOT NULL DEFAULT ''"},
+		{"pin_checked", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := s.ensureColumn("dynamics", col.name, col.def); err != nil {
+			return err
+		}
+	}
+	return s.ensureOutboxKind()
+}
+
+func (s *store) ensureColumn(table, name, def string) error {
+	rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var col, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &col, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if col == name {
+			return nil
+		}
+	}
+	_, err = s.db.Exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + def)
+	return err
+}
+
+func (s *store) ensureOutboxKind() error {
+	rows, err := s.db.Query("PRAGMA table_info(outbox)")
+	if err != nil {
+		return err
+	}
+	hasKind := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "kind" {
+			hasKind = true
+		}
+	}
+	rows.Close()
+	if hasKind {
+		return nil
+	}
+	if _, err = s.db.Exec(`ALTER TABLE outbox RENAME TO outbox_old`); err != nil {
+		return err
+	}
+	if _, err = s.db.Exec(`CREATE TABLE outbox (
+  opus_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  current TEXT NOT NULL,
+  previous TEXT NOT NULL,
+  PRIMARY KEY (opus_id, kind)
+)`); err != nil {
+		return err
+	}
+	if _, err = s.db.Exec(`INSERT INTO outbox (opus_id, kind, current, previous)
+SELECT opus_id, CASE fresh WHEN 1 THEN 'new' ELSE 'edit' END, current, previous FROM outbox_old`); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`DROP TABLE outbox_old`)
 	return err
 }
 
 type job struct {
-	Fresh    bool
+	Kind     string
 	Current  post
 	Previous post
 }
 
-func (s *store) Enqueue(fresh bool, current, previous post) error {
+func (s *store) Enqueue(kind string, current, previous post) error {
 	cur, err := json.Marshal(current)
 	if err != nil {
 		return err
@@ -85,31 +170,25 @@ func (s *store) Enqueue(fresh bool, current, previous post) error {
 	if err != nil {
 		return err
 	}
-	freshBit := 0
-	if fresh {
-		freshBit = 1
-	}
-	_, err = s.db.Exec(`INSERT INTO outbox (opus_id, fresh, current, previous) VALUES (?, ?, ?, ?)
-ON CONFLICT(opus_id) DO UPDATE SET fresh = excluded.fresh, current = excluded.current, previous = excluded.previous`,
-		current.ID, freshBit, string(cur), string(prev))
+	_, err = s.db.Exec(`INSERT INTO outbox (opus_id, kind, current, previous) VALUES (?, ?, ?, ?)
+ON CONFLICT(opus_id, kind) DO UPDATE SET current = excluded.current, previous = excluded.previous`,
+		current.ID, kind, string(cur), string(prev))
 	return err
 }
 
 func (s *store) Jobs() ([]job, error) {
-	rows, err := s.db.Query(`SELECT fresh, current, previous FROM outbox ORDER BY opus_id`)
+	rows, err := s.db.Query(`SELECT kind, current, previous FROM outbox ORDER BY opus_id, kind`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var jobs []job
 	for rows.Next() {
-		var fresh int
 		var cur, prev string
-		if err := rows.Scan(&fresh, &cur, &prev); err != nil {
+		var j job
+		if err := rows.Scan(&j.Kind, &cur, &prev); err != nil {
 			return nil, err
 		}
-		var j job
-		j.Fresh = fresh == 1
 		if json.Unmarshal([]byte(cur), &j.Current) != nil || json.Unmarshal([]byte(prev), &j.Previous) != nil {
 			return nil, fmt.Errorf("待发送记录损坏")
 		}
@@ -118,16 +197,21 @@ func (s *store) Jobs() ([]job, error) {
 	return jobs, rows.Err()
 }
 
-func (s *store) Ack(id, hash string) error {
+func (s *store) Ack(id, kind, hash, pin string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE dynamics SET notified_hash = ? WHERE opus_id = ?`, hash, id); err != nil {
+	if kind == "pin" {
+		_, err = tx.Exec(`UPDATE dynamics SET pin_notified = ? WHERE opus_id = ?`, pin, id)
+	} else {
+		_, err = tx.Exec(`UPDATE dynamics SET notified_hash = ? WHERE opus_id = ?`, hash, id)
+	}
+	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM outbox WHERE opus_id = ?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM outbox WHERE opus_id = ? AND kind = ?`, id, kind); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
@@ -143,9 +227,9 @@ func fingerprint(p post) string {
 func (s *store) Get(id string) (row, bool, error) {
 	var r row
 	var images string
-	var detailAt int64
-	err := s.db.QueryRow(`SELECT opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at FROM dynamics WHERE opus_id = ?`, id).
-		Scan(&r.ID, &r.PubTS, &r.PubLabel, &r.Author, &r.Summary, &r.Text, &images, &r.Hash, &r.NotifiedHash, &detailAt)
+	var detailAt, pinChecked int64
+	err := s.db.QueryRow(`SELECT opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked FROM dynamics WHERE opus_id = ?`, id).
+		Scan(&r.ID, &r.PubTS, &r.PubLabel, &r.Author, &r.Summary, &r.Text, &images, &r.Hash, &r.NotifiedHash, &detailAt, &r.CommentType, &r.CommentID, &r.PinRPID, &r.PinUser, &r.PinText, &r.PinLikes, &r.PinReplies, &r.PinAt, &r.PinNotified, &pinChecked)
 	if err == sql.ErrNoRows {
 		return row{}, false, nil
 	}
@@ -156,6 +240,7 @@ func (s *store) Get(id string) (row, bool, error) {
 		return row{}, false, fmt.Errorf("图片记录损坏")
 	}
 	r.DetailAt = time.Unix(detailAt, 0)
+	r.PinChecked = time.Unix(pinChecked, 0)
 	return r, true, nil
 }
 
@@ -164,8 +249,8 @@ func (s *store) Save(r row) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO dynamics (opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = s.db.Exec(`INSERT INTO dynamics (opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(opus_id) DO UPDATE SET
   pub_ts = excluded.pub_ts,
   pub_label = excluded.pub_label,
@@ -175,8 +260,18 @@ ON CONFLICT(opus_id) DO UPDATE SET
   images = excluded.images,
   hash = excluded.hash,
   notified_hash = excluded.notified_hash,
-  detail_at = excluded.detail_at`,
-		r.ID, r.PubTS, r.PubLabel, r.Author, r.Summary, r.Text, string(images), r.Hash, r.NotifiedHash, r.DetailAt.Unix())
+  detail_at = excluded.detail_at,
+  comment_type = excluded.comment_type,
+  comment_id = excluded.comment_id,
+  pin_rpid = excluded.pin_rpid,
+  pin_user = excluded.pin_user,
+  pin_text = excluded.pin_text,
+  pin_likes = excluded.pin_likes,
+  pin_replies = excluded.pin_replies,
+  pin_at = excluded.pin_at,
+  pin_notified = excluded.pin_notified,
+  pin_checked = excluded.pin_checked`,
+		r.ID, r.PubTS, r.PubLabel, r.Author, r.Summary, r.Text, string(images), r.Hash, r.NotifiedHash, r.DetailAt.Unix(), r.CommentType, r.CommentID, r.PinRPID, r.PinUser, r.PinText, r.PinLikes, r.PinReplies, r.PinAt, r.PinNotified, r.PinChecked.Unix())
 	return err
 }
 

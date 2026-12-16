@@ -65,6 +65,16 @@ func signQuery(params map[string]string, mixin string, now time.Time) string {
 type source interface {
 	List(ctx context.Context, mid int64) ([]post, error)
 	Detail(ctx context.Context, id string) (post, error)
+	Pin(ctx context.Context, commentType int, commentID string) (pinInfo, bool, error)
+}
+
+type pinInfo struct {
+	RPID    string
+	User    string
+	Text    string
+	Likes   int
+	Replies int
+	At      int64
 }
 
 type biliError struct {
@@ -264,6 +274,49 @@ func (c *biliClient) Detail(ctx context.Context, id string) (post, error) {
 	return parseDetail(body)
 }
 
+func (c *biliClient) Pin(ctx context.Context, commentType int, commentID string) (pinInfo, bool, error) {
+	if commentType == 0 || commentID == "" {
+		return pinInfo{}, false, nil
+	}
+	body, err := c.get(ctx, fmt.Sprintf("https://api.bilibili.com/x/v2/reply/main?type=%d&oid=%s&mode=3&ps=1", commentType, url.QueryEscape(commentID)), "https://www.bilibili.com/")
+	if err != nil {
+		return pinInfo{}, false, err
+	}
+	var out struct {
+		Data struct {
+			Top struct {
+				Upper *struct {
+					RPID   string    `json:"rpid_str"`
+					Like   int       `json:"like"`
+					RCount int       `json:"rcount"`
+					CTime  flexInt64 `json:"ctime"`
+					Member struct {
+						Name string `json:"uname"`
+					} `json:"member"`
+					Content struct {
+						Message string `json:"message"`
+					} `json:"content"`
+				} `json:"upper"`
+			} `json:"top"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &out) != nil {
+		return pinInfo{}, false, fmt.Errorf("评论区无法解析")
+	}
+	upper := out.Data.Top.Upper
+	if upper == nil || strings.TrimSpace(upper.Content.Message) == "" || upper.RPID == "" {
+		return pinInfo{}, false, nil
+	}
+	return pinInfo{
+		RPID:    upper.RPID,
+		User:    upper.Member.Name,
+		Text:    strings.TrimSpace(upper.Content.Message),
+		Likes:   upper.Like,
+		Replies: upper.RCount,
+		At:      int64(upper.CTime),
+	}, true, nil
+}
+
 type flexInt64 int64
 
 func (f *flexInt64) UnmarshalJSON(b []byte) error {
@@ -299,7 +352,11 @@ func parseDetail(body []byte) (post, error) {
 	var out struct {
 		Data struct {
 			Item struct {
-				ID      string `json:"id_str"`
+				ID    string `json:"id_str"`
+				Basic struct {
+					CommentType int    `json:"comment_type"`
+					CommentID   string `json:"comment_id_str"`
+				} `json:"basic"`
 				Modules []struct {
 					Top *struct {
 						Display struct {
@@ -336,7 +393,7 @@ func parseDetail(body []byte) (post, error) {
 	if json.Unmarshal(body, &out) != nil || out.Data.Item.ID == "" {
 		return post{}, fmt.Errorf("动态详情无法解析")
 	}
-	p := post{ID: out.Data.Item.ID}
+	p := post{ID: out.Data.Item.ID, CommentType: out.Data.Item.Basic.CommentType, CommentID: out.Data.Item.Basic.CommentID}
 	var text strings.Builder
 	var title string
 	for _, module := range out.Data.Item.Modules {

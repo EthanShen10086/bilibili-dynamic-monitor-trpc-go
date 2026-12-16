@@ -60,11 +60,18 @@ func TestParseDetail(t *testing.T) {
 type memSource struct {
 	items   []post
 	details map[string]post
+	pinFn   func(context.Context, int, string) (pinInfo, bool, error)
 }
 
 func (m *memSource) List(context.Context, int64) ([]post, error) { return m.items, nil }
 func (m *memSource) Detail(_ context.Context, id string) (post, error) {
 	return m.details[id], nil
+}
+func (m *memSource) Pin(ctx context.Context, typ int, id string) (pinInfo, bool, error) {
+	if m.pinFn != nil {
+		return m.pinFn(ctx, typ, id)
+	}
+	return pinInfo{}, false, nil
 }
 
 type memSend struct{ cards []card }
@@ -123,6 +130,43 @@ func TestBaselineThenEditAndNew(t *testing.T) {
 	}
 	if len(send.cards) != 2 {
 		t.Fatalf("duplicate send %d", len(send.cards))
+	}
+}
+
+func TestPinnedComment(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	original := post{ID: "1", Author: "史诗级韭菜", Summary: "标题", Text: "标题\n\n正文", CommentType: 11, CommentID: "99"}
+	src := &memSource{items: []post{original}, details: map[string]post{"1": original}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshEvery: time.Minute, PinCheckCount: 8, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+		Store:  st, Source: src, Send: send, Now: func() time.Time { return time.Unix(1700000000, 0) },
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	pinned := original
+	src.details["1"] = pinned
+	src.pinFn = func(context.Context, int, string) (pinInfo, bool, error) {
+		return pinInfo{RPID: "7", User: "lota", Text: "客观存在的理由和证据是什么？", Likes: 10, Replies: 12, At: 1796700000}, true, nil
+	}
+	app.Now = func() time.Time { return time.Unix(1700002000, 0) }
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 1 || !strings.Contains(send.cards[0].Title, "新置顶评论") || !strings.Contains(send.cards[0].Body, "lota") {
+		t.Fatalf("%+v", send.cards)
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 1 {
+		t.Fatalf("duplicate pin %d", len(send.cards))
 	}
 }
 

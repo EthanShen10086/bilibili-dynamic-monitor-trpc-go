@@ -17,6 +17,7 @@ type Config struct {
 	Interval           time.Duration
 	DetailRefreshCount int
 	DetailRefreshEvery time.Duration
+	PinCheckCount      int
 	CatchupSince       time.Time
 	CatchupLimit       int
 	Webhook            string
@@ -31,6 +32,7 @@ type fileConfig struct {
 		IntervalSeconds      int    `yaml:"interval_seconds"`
 		DetailRefreshCount   int    `yaml:"detail_refresh_count"`
 		DetailRefreshSeconds int    `yaml:"detail_refresh_seconds"`
+		PinCheckCount        int    `yaml:"pin_check_count"`
 		CatchupSince         string `yaml:"catchup_since"`
 		CatchupLimit         int    `yaml:"catchup_limit"`
 	} `yaml:"bilibili"`
@@ -99,6 +101,10 @@ func LoadConfig(root string) (Config, error) {
 	if refreshCount == 0 {
 		refreshCount = 3
 	}
+	pinCount := f.Bilibili.PinCheckCount
+	if pinCount == 0 {
+		pinCount = 8
+	}
 	limit := f.Bilibili.CatchupLimit
 	if limit == 0 {
 		limit = 20
@@ -136,6 +142,7 @@ func LoadConfig(root string) (Config, error) {
 		Interval:           time.Duration(interval) * time.Second,
 		DetailRefreshCount: refreshCount,
 		DetailRefreshEvery: time.Duration(refreshEvery) * time.Second,
+		PinCheckCount:      pinCount,
 		CatchupSince:       since,
 		CatchupLimit:       limit,
 		Webhook:            webhook,

@@ -128,7 +128,11 @@ func Catchup(ctx context.Context, root string, limit int, force bool) error {
 		if err := app.Store.Save(saved); err != nil {
 			return err
 		}
-		if err := app.Store.Enqueue(fresh, current, previous); err != nil {
+		kind := "new"
+		if !fresh {
+			kind = "edit"
+		}
+		if err := app.Store.Enqueue(kind, current, previous); err != nil {
 			return err
 		}
 		sent++
