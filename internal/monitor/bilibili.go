@@ -285,12 +285,22 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 								Summary struct {
 									Text string `json:"text"`
 								} `json:"summary"`
+								Pics []struct {
+									URL string `json:"url"`
+								} `json:"pics"`
 							} `json:"opus"`
+							Draw struct {
+								Items []struct {
+									Src string `json:"src"`
+								} `json:"items"`
+							} `json:"draw"`
 							Archive struct {
-								Title   string `json:"title"`
-								Desc    string `json:"desc"`
-								JumpURL string `json:"jump_url"`
-								Bvid    string `json:"bvid"`
+								Title    string `json:"title"`
+								Desc     string `json:"desc"`
+								Cover    string `json:"cover"`
+								Duration int    `json:"duration"`
+								JumpURL  string `json:"jump_url"`
+								Bvid     string `json:"bvid"`
 							} `json:"archive"`
 						} `json:"major"`
 					} `json:"module_dynamic"`
@@ -339,7 +349,23 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		if jump == "" && archive.Bvid != "" {
 			jump = "https://www.bilibili.com/video/" + archive.Bvid
 		}
-		ready := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
+		var images []string
+		for _, pic := range opus.Pics {
+			if u := httpsURL(strings.TrimSpace(pic.URL)); u != "" {
+				images = append(images, u)
+			}
+		}
+		for _, pic := range item.Modules.Dynamic.Major.Draw.Items {
+			if u := httpsURL(strings.TrimSpace(pic.Src)); u != "" {
+				images = append(images, u)
+			}
+		}
+		video := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
+		if video {
+			if cover := httpsURL(strings.TrimSpace(archive.Cover)); cover != "" {
+				images = []string{cover}
+			}
+		}
 		posts = append(posts, post{
 			ID:          item.ID,
 			Author:      item.Modules.Author.Name,
@@ -347,11 +373,14 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 			PubLabel:    item.Modules.Author.PubTime,
 			Summary:     summary,
 			Text:        bodyText,
+			Images:      images,
+			Video:       video,
+			Duration:    archive.Duration,
 			Pinned:      item.Modules.Tag.Text == "置顶",
 			Jump:        jump,
 			CommentType: item.Basic.CommentType,
 			CommentID:   item.Basic.CommentID,
-			Ready:       ready && bodyText != "",
+			Ready:       video && bodyText != "",
 		})
 	}
 	return posts, nil
@@ -477,6 +506,11 @@ func parseDetail(body []byte) (post, error) {
 									} `json:"word"`
 								} `json:"nodes"`
 							} `json:"text"`
+							Pic *struct {
+								Pics []struct {
+									URL string `json:"url"`
+								} `json:"pics"`
+							} `json:"pic"`
 						} `json:"paragraphs"`
 					} `json:"module_content"`
 				} `json:"modules"`
@@ -509,6 +543,13 @@ func parseDetail(body []byte) (post, error) {
 			continue
 		}
 		for _, para := range module.Content.Paragraphs {
+			if para.Pic != nil {
+				for _, pic := range para.Pic.Pics {
+					if u := httpsURL(strings.TrimSpace(pic.URL)); u != "" {
+						p.Images = append(p.Images, u)
+					}
+				}
+			}
 			if para.Text == nil {
 				continue
 			}

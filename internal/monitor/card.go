@@ -14,6 +14,8 @@ type post struct {
 	Text        string
 	Images      []string
 	Summary     string
+	Video       bool
+	Duration    int
 	CommentType int
 	CommentID   string
 	Pinned      bool
@@ -50,6 +52,9 @@ type card struct {
 	Title    string
 	Body     string
 	Link     string
+	Images   []string
+	Button   string
+	Primary  bool
 }
 
 func splitLead(text string) (lead, rest string) {
@@ -71,7 +76,10 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if name == "" {
 		name = "博主"
 	}
-	c := card{Link: current.Link()}
+	if current.Video && fresh {
+		return buildVideoCard(name, current)
+	}
+	c := card{Link: current.Link(), Button: "查看动态", Images: current.Images}
 	if fresh {
 		c.Template = "green"
 		c.Title = "📢 " + name + " 发布了新动态"
@@ -102,10 +110,53 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if strings.Contains(current.PubLabel, "编辑") && fresh {
 		c.Body += "（看到时已经编辑过）"
 	}
-	if len(current.Images) > 0 {
-		c.Body += "\n\n[查看配图](" + current.Images[0] + ")"
-	}
 	return c
+}
+
+func buildVideoCard(name string, current post) card {
+	lead, rest := splitLead(current.Text)
+	body := escapeLark(current.Text)
+	if lead != "" {
+		body = "**" + escapeLark(lead) + "**"
+		if rest != "" {
+			body += "\n\n" + escapeLark(rest)
+		}
+	}
+	if when := current.When(); when != "" {
+		body += "\n\n发布时间：" + escapeLark(when)
+	}
+	if length := formatDuration(current.Duration); length != "" {
+		body += "\n视频时长：" + length
+	}
+	return card{
+		Template: "blue",
+		Title:    "📢 " + name + " 发布了新视频",
+		Body:     body,
+		Link:     current.Link(),
+		Images:   current.Images,
+		Button:   "点击观看",
+		Primary:  true,
+	}
+}
+
+func formatDuration(sec int) string {
+	if sec <= 0 {
+		return ""
+	}
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	s := sec % 60
+	if h > 0 {
+		return strconv.Itoa(h) + ":" + two(m) + ":" + two(s)
+	}
+	return strconv.Itoa(m) + ":" + two(s)
+}
+
+func two(n int) string {
+	if n < 10 {
+		return "0" + strconv.Itoa(n)
+	}
+	return strconv.Itoa(n)
 }
 
 func buildPinCard(displayName string, current post) card {

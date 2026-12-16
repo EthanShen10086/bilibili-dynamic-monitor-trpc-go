@@ -71,7 +71,7 @@ func prepare(root string) (*app, error) {
 		Config: cfg,
 		Store:  st,
 		Source: newBiliClient(buvid),
-		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret},
+		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret},
 		Now:    time.Now,
 		Delay:  200 * time.Millisecond,
 	}
@@ -239,17 +239,33 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	if err != nil {
 		return post{}, err
 	}
-	if ok && known.PubTS == 0 && item.PubTS > 0 {
-		known.PubTS = item.PubTS
-		if strings.TrimSpace(item.PubLabel) != "" {
-			known.PubLabel = item.PubLabel
+	if ok {
+		filled := false
+		if known.PubTS == 0 && item.PubTS > 0 {
+			known.PubTS = item.PubTS
+			if strings.TrimSpace(item.PubLabel) != "" {
+				known.PubLabel = item.PubLabel
+			}
+			filled = true
 		}
-		known.Hash = fingerprint(known.post)
-		if known.NotifiedHash != "" {
-			known.NotifiedHash = known.Hash
+		if item.Video {
+			known.Video = true
+			if known.Duration == 0 && item.Duration > 0 {
+				known.Duration = item.Duration
+			}
+			if len(known.Images) == 0 && len(item.Images) > 0 {
+				known.Images = item.Images
+				filled = true
+			}
 		}
-		if err := a.Store.Save(known); err != nil {
-			return post{}, err
+		if filled {
+			known.Hash = fingerprint(known.post)
+			if known.NotifiedHash != "" {
+				known.NotifiedHash = known.Hash
+			}
+			if err := a.Store.Save(known); err != nil {
+				return post{}, err
+			}
 		}
 	}
 	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
@@ -276,6 +292,15 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	}
 	if item.Summary != "" {
 		current.Summary = item.Summary
+	}
+	if len(current.Images) == 0 {
+		current.Images = item.Images
+	}
+	if item.Video {
+		current.Video = true
+		if current.Duration == 0 {
+			current.Duration = item.Duration
+		}
 	}
 	current.Pinned = item.Pinned
 	if item.Jump != "" {

@@ -22,6 +22,8 @@ type Config struct {
 	CatchupLimit       int
 	Webhook            string
 	Secret             string
+	AppID              string
+	AppSecret          string
 	SQLitePath         string
 }
 
@@ -147,6 +149,8 @@ func LoadConfig(root string) (Config, error) {
 		CatchupLimit:       limit,
 		Webhook:            webhook,
 		Secret:             os.Getenv(secretEnv),
+		AppID:              strings.TrimSpace(os.Getenv("FEISHU_APP_ID")),
+		AppSecret:          strings.TrimSpace(os.Getenv("FEISHU_APP_SECRET")),
 		SQLitePath:         sqlitePath,
 	}, nil
 }
