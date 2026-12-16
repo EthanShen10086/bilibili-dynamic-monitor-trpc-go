@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+BIN="$ROOT/dist/monitor"
+if [ ! -x "$BIN" ]; then
+  echo "还没有编译。在仓库根目录执行 make build" >&2
+  exit 1
+fi
+exec "$BIN" --root "$ROOT" "$@"

@@ -1,0 +1,168 @@
+package monitor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+)
+
+func CheckConfig(ctx context.Context, root string, probe bool) error {
+	cfg, err := LoadConfig(root)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("mid：%d\n卡片标题：%s\n轮询：%s\n数据库：%s\n", cfg.Mid, cfg.Name(""), cfg.Interval, cfg.SQLitePath)
+	if cfg.Webhook == "" {
+		fmt.Println("飞书：还没有 Webhook。把群机器人地址写入 .env 后才能发消息。")
+	} else {
+		fmt.Println("飞书：Webhook 已配置。")
+	}
+	if !probe {
+		return nil
+	}
+	app, err := prepare(root)
+	if err != nil {
+		return err
+	}
+	defer app.Store.Close()
+	items, err := app.Source.List(ctx, cfg.Mid)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("最新 %d 条里的前 3 条：\n", len(items))
+	n := 3
+	if len(items) < n {
+		n = len(items)
+	}
+	for i := 0; i < n; i++ {
+		fmt.Printf("%d. %s\n   https://www.bilibili.com/opus/%s\n", i+1, items[i].Summary, items[i].ID)
+	}
+	detail, err := app.Source.Detail(ctx, items[0].ID)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("B 站昵称：%s\n最新正文开头：%s\n", detail.Author, detail.Summary)
+	return nil
+}
+
+func TestNotification(ctx context.Context, root string) error {
+	cfg, err := LoadConfig(root)
+	if err != nil {
+		return err
+	}
+	if cfg.Webhook == "" {
+		return fmt.Errorf("还没有配置飞书 Webhook")
+	}
+	return feishu{Webhook: cfg.Webhook, Secret: cfg.Secret}.Send(ctx, card{
+		Template: "blue",
+		Title:    "动态监控已接通",
+		Body:     "这是一条测试消息，用来确认这个群能收到提醒。不是博主的新动态。",
+		Link:     "https://space.bilibili.com/" + strconv.FormatInt(cfg.Mid, 10) + "/dynamic",
+	})
+}
+
+func ParseCatchup(args []string) (int, bool, error) {
+	limit := 5
+	force := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--force":
+			force = true
+		case "--limit":
+			if i+1 >= len(args) {
+				return 0, false, fmt.Errorf("catchup --limit 需要一个数字")
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n < 1 || n > 20 {
+				return 0, false, fmt.Errorf("catchup --limit 取 1 到 20")
+			}
+			limit = n
+			i++
+		default:
+			return 0, false, fmt.Errorf("未知参数 %s", args[i])
+		}
+	}
+	return limit, force, nil
+}
+
+func Catchup(ctx context.Context, root string, limit int, force bool) error {
+	app, err := prepare(root)
+	if err != nil {
+		return err
+	}
+	defer app.Store.Close()
+	items, err := app.Source.List(ctx, app.Config.Mid)
+	if err != nil {
+		return err
+	}
+	if limit > len(items) {
+		limit = len(items)
+	}
+	sent := 0
+	for i := 0; i < limit; i++ {
+		current, err := app.Source.Detail(ctx, items[i].ID)
+		if err != nil {
+			return err
+		}
+		known, ok, err := app.Store.Get(current.ID)
+		if err != nil {
+			return err
+		}
+		hash := fingerprint(current)
+		if ok && !force && known.NotifiedHash == hash {
+			continue
+		}
+		previous := post{}
+		fresh := true
+		if ok && known.Text != "" && known.Text != current.Text {
+			fresh = false
+			previous = known.post
+		}
+		saved := row{post: current, Hash: hash, NotifiedHash: "", DetailAt: app.now()}
+		if ok {
+			saved.NotifiedHash = known.NotifiedHash
+		}
+		if err := app.Store.Save(saved); err != nil {
+			return err
+		}
+		if err := app.Store.Enqueue(fresh, current, previous); err != nil {
+			return err
+		}
+		sent++
+	}
+	if sent == 0 {
+		fmt.Println("这几条已经发过，没有新的要补。加上 --force 会再发一次。")
+		return nil
+	}
+	if err := app.flush(ctx); err != nil {
+		return err
+	}
+	fmt.Printf("已补发 %d 条。\n", sent)
+	return nil
+}
+
+func ReadStatusText(root string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(root, "var", "status.json"))
+	if err != nil {
+		return "", fmt.Errorf("还没有状态文件，服务可能没启动")
+	}
+	var s Status
+	if json.Unmarshal(b, &s) != nil {
+		return "", fmt.Errorf("状态文件无法解析")
+	}
+	wh := "未配置"
+	if s.Webhook {
+		wh = "已配置"
+	}
+	errText := s.LastError
+	if errText == "" {
+		errText = "无"
+	}
+	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n最近：%s\n飞书：%s\n最近错误：%s\n更新时间：%s",
+		s.CardName, s.Author, s.Tracked, s.LastText, wh, errText, s.UpdatedAt.Format(timeFormat)), nil
+}
+
+const timeFormat = "2006-01-02 15:04:05"

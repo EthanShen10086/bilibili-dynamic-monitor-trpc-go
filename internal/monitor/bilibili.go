@@ -1,0 +1,399 @@
+package monitor
+
+import (
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var mixinTab = [...]int{
+	46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+	33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
+	61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11,
+	36, 20, 34, 44, 52,
+}
+
+func mixinKey(img, sub string) string {
+	raw := img + sub
+	var b strings.Builder
+	for _, i := range mixinTab {
+		if i >= 0 && i < len(raw) {
+			b.WriteByte(raw[i])
+		}
+	}
+	s := b.String()
+	if len(s) > 32 {
+		s = s[:32]
+	}
+	return s
+}
+
+func signQuery(params map[string]string, mixin string, now time.Time) string {
+	params["wts"] = strconv.FormatInt(now.Unix(), 10)
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		v := strings.Map(func(r rune) rune {
+			switch r {
+			case '!', '\'', '(', ')', '*':
+				return -1
+			default:
+				return r
+			}
+		}, params[k])
+		parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(v))
+	}
+	query := strings.Join(parts, "&")
+	sum := md5.Sum([]byte(query + mixin))
+	return query + "&w_rid=" + hex.EncodeToString(sum[:])
+}
+
+type source interface {
+	List(ctx context.Context, mid int64) ([]post, error)
+	Detail(ctx context.Context, id string) (post, error)
+}
+
+type biliError struct {
+	Code  int
+	Text  string
+	Retry bool
+}
+
+func (e *biliError) Error() string {
+	if e.Text != "" {
+		return e.Text
+	}
+	return fmt.Sprintf("bilibili %d", e.Code)
+}
+
+type biliClient struct {
+	HTTP   *http.Client
+	Buvid  string
+	Now    func() time.Time
+	mu     sync.Mutex
+	mixin  string
+	expiry time.Time
+}
+
+func newBiliClient(buvid string) *biliClient {
+	return &biliClient{
+		HTTP:  &http.Client{Timeout: 15 * time.Second},
+		Buvid: buvid,
+		Now:   time.Now,
+	}
+}
+
+func (c *biliClient) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *biliClient) signed(ctx context.Context, raw string, params map[string]string, referer string) ([]byte, error) {
+	var last error
+	for attempt := 0; attempt < 2; attempt++ {
+		mixin, err := c.wbi(ctx, attempt > 0)
+		if err != nil {
+			return nil, err
+		}
+		query := signQuery(cloneParams(params), mixin, c.now())
+		body, err := c.get(ctx, raw+"?"+query, referer)
+		if err != nil {
+			if be, ok := err.(*biliError); ok && be.Code == -352 && attempt == 0 {
+				last = err
+				continue
+			}
+			return nil, err
+		}
+		return body, nil
+	}
+	return nil, last
+}
+
+func cloneParams(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (c *biliClient) wbi(ctx context.Context, force bool) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !force && c.mixin != "" && c.now().Before(c.expiry) {
+		return c.mixin, nil
+	}
+	body, err := c.do(ctx, "https://api.bilibili.com/x/web-interface/nav", "https://www.bilibili.com/", false)
+	if err != nil {
+		return "", err
+	}
+	var nav struct {
+		Data struct {
+			WBI struct {
+				Img string `json:"img_url"`
+				Sub string `json:"sub_url"`
+			} `json:"wbi_img"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &nav) != nil || nav.Data.WBI.Img == "" || nav.Data.WBI.Sub == "" {
+		return "", fmt.Errorf("拿不到 B 站签名参数")
+	}
+	c.mixin = mixinKey(urlKey(nav.Data.WBI.Img), urlKey(nav.Data.WBI.Sub))
+	c.expiry = c.now().Add(30 * time.Minute)
+	return c.mixin, nil
+}
+
+func urlKey(raw string) string {
+	raw = strings.TrimRight(raw, "/")
+	if i := strings.LastIndex(raw, "/"); i >= 0 {
+		raw = raw[i+1:]
+	}
+	return strings.TrimSuffix(raw, ".png")
+}
+
+func (c *biliClient) get(ctx context.Context, raw, referer string) ([]byte, error) {
+	return c.do(ctx, raw, referer, true)
+}
+
+func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", referer)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	if c.Buvid != "" {
+		req.Header.Set("Cookie", "buvid3="+c.Buvid+"; b_nut="+strconv.FormatInt(c.now().Unix(), 10))
+	}
+	client := c.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, &biliError{Code: -1, Text: err.Error(), Retry: true}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, &biliError{Code: -1, Text: err.Error(), Retry: true}
+	}
+	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &biliError{Code: -412, Text: "B 站暂时拒绝了请求", Retry: true}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &biliError{Code: resp.StatusCode, Text: fmt.Sprintf("B 站 HTTP %d", resp.StatusCode), Retry: resp.StatusCode >= 500}
+	}
+	if !checkCode {
+		return body, nil
+	}
+	var code struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &code) != nil {
+		return nil, fmt.Errorf("B 站返回无法解析")
+	}
+	if code.Code != 0 {
+		retry := code.Code == -412 || code.Code == -352 || code.Code == -509 || code.Code == -799
+		text := code.Message
+		if text == "" {
+			text = fmt.Sprintf("B 站返回 %d", code.Code)
+		}
+		return nil, &biliError{Code: code.Code, Text: text, Retry: retry}
+	}
+	return body, nil
+}
+
+func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
+	body, err := c.signed(ctx, "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/feed/space", map[string]string{
+		"host_mid": strconv.FormatInt(mid, 10),
+		"offset":   "",
+	}, "https://space.bilibili.com/"+strconv.FormatInt(mid, 10)+"/dynamic")
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Data struct {
+			Items []struct {
+				OpusID  string `json:"opus_id"`
+				Content string `json:"content"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &out) != nil {
+		return nil, fmt.Errorf("动态列表无法解析")
+	}
+	posts := make([]post, 0, len(out.Data.Items))
+	for _, item := range out.Data.Items {
+		if item.OpusID == "" {
+			continue
+		}
+		posts = append(posts, post{ID: item.OpusID, Summary: strings.TrimSpace(item.Content)})
+	}
+	if len(posts) == 0 {
+		return nil, &biliError{Code: -1, Text: "动态列表是空的", Retry: true}
+	}
+	return posts, nil
+}
+
+func (c *biliClient) Detail(ctx context.Context, id string) (post, error) {
+	body, err := c.signed(ctx, "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/detail", map[string]string{
+		"id": id,
+	}, "https://www.bilibili.com/opus/"+id)
+	if err != nil {
+		return post{}, err
+	}
+	return parseDetail(body)
+}
+
+type flexInt64 int64
+
+func (f *flexInt64) UnmarshalJSON(b []byte) error {
+	b = bytesTrim(b)
+	if len(b) == 0 || string(b) == "null" {
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		if s == "" {
+			return nil
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		*f = flexInt64(n)
+		return err
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*f = flexInt64(n)
+	return nil
+}
+
+func bytesTrim(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
+}
+
+func parseDetail(body []byte) (post, error) {
+	var out struct {
+		Data struct {
+			Item struct {
+				ID      string `json:"id_str"`
+				Modules []struct {
+					Top *struct {
+						Display struct {
+							Album struct {
+								Pics []struct {
+									URL string `json:"url"`
+								} `json:"pics"`
+							} `json:"album"`
+						} `json:"display"`
+					} `json:"module_top"`
+					Title *struct {
+						Text string `json:"text"`
+					} `json:"module_title"`
+					Author *struct {
+						Name    string    `json:"name"`
+						PubTime string    `json:"pub_time"`
+						PubTS   flexInt64 `json:"pub_ts"`
+					} `json:"module_author"`
+					Content *struct {
+						Paragraphs []struct {
+							Text *struct {
+								Nodes []struct {
+									Word *struct {
+										Words string `json:"words"`
+									} `json:"word"`
+								} `json:"nodes"`
+							} `json:"text"`
+						} `json:"paragraphs"`
+					} `json:"module_content"`
+				} `json:"modules"`
+			} `json:"item"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &out) != nil || out.Data.Item.ID == "" {
+		return post{}, fmt.Errorf("动态详情无法解析")
+	}
+	p := post{ID: out.Data.Item.ID}
+	var text strings.Builder
+	var title string
+	for _, module := range out.Data.Item.Modules {
+		if module.Title != nil && strings.TrimSpace(module.Title.Text) != "" {
+			title = strings.TrimSpace(module.Title.Text)
+		}
+		if module.Author != nil {
+			p.Author = module.Author.Name
+			p.PubLabel = module.Author.PubTime
+			p.PubTS = int64(module.Author.PubTS)
+		}
+		if module.Top != nil {
+			for _, pic := range module.Top.Display.Album.Pics {
+				if pic.URL != "" {
+					p.Images = append(p.Images, httpsURL(pic.URL))
+				}
+			}
+		}
+		if module.Content == nil {
+			continue
+		}
+		for _, para := range module.Content.Paragraphs {
+			if para.Text == nil {
+				continue
+			}
+			for _, node := range para.Text.Nodes {
+				if node.Word != nil {
+					text.WriteString(node.Word.Words)
+				}
+			}
+			text.WriteByte('\n')
+		}
+	}
+	p.Text = strings.TrimSpace(text.String())
+	if title != "" && !strings.HasPrefix(p.Text, title) {
+		if p.Text == "" {
+			p.Text = title
+		} else {
+			p.Text = title + "\n\n" + p.Text
+		}
+	}
+	if p.Text == "" {
+		return post{}, fmt.Errorf("动态 %s 没有正文", p.ID)
+	}
+	p.Summary = p.Text
+	if i := strings.IndexByte(p.Summary, '\n'); i >= 0 {
+		p.Summary = strings.TrimSpace(p.Summary[:i])
+	}
+	return p, nil
+}
+
+func httpsURL(raw string) string {
+	if strings.HasPrefix(raw, "//") {
+		return "https:" + raw
+	}
+	if strings.HasPrefix(raw, "http://") {
+		return "https://" + strings.TrimPrefix(raw, "http://")
+	}
+	return raw
+}

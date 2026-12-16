@@ -1,0 +1,152 @@
+package monitor
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMixinKey(t *testing.T) {
+	got := mixinKey("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
+	if got != "ea1db124af3c7062474693fa704f4ff8" {
+		t.Fatalf("mixin %s", got)
+	}
+}
+
+func TestEditCardMatchesObservedPost(t *testing.T) {
+	previous := post{ID: "1280062921832923142", Text: "现在市场对物业股的态度\n\n类似于女儿本身很聪明很漂亮，也没什么坏事的本人的记录 ，但是家族名声臭名昭著，导致嫁不出去，要嫁只能嫁个老汉"}
+	current := previous
+	current.Text = "现在市场对物业股的态度\n\n类似于女儿本身很聪明很漂亮，也没什么坏事的本人的记录 ，但是家族名声臭名昭著，过去1-2个月内更是涌现出新世界发展、华发、华润置地一门三豪杰的壮举，导致彻底嫁不出去了，要嫁只能嫁个老汉"
+	current.PubTS = 1796876274
+	current.Images = []string{"https://i0.hdslb.com/bfs/new_dyn/example.png"}
+	got := buildCard("呆咪", false, current, previous)
+	if got.Template != "yellow" || !strings.Contains(got.Title, "呆咪 编辑了动态") {
+		t.Fatalf("header %+v", got)
+	}
+	if !strings.Contains(got.Body, "<font color='green'>过去1-2个月内更是涌现出新世界发展、华发、华润置地一门三豪杰的壮举，导致彻底嫁不出去了") {
+		t.Fatalf("missing insertion: %s", got.Body)
+	}
+	if !strings.Contains(got.Body, "<font color='red'>导致嫁不出去") {
+		t.Fatalf("missing deletion: %s", got.Body)
+	}
+	if !strings.Contains(got.Body, "2026-12-10 12:17") {
+		t.Fatalf("time: %s", got.Body)
+	}
+}
+
+func TestParseDetail(t *testing.T) {
+	body := []byte(`{"data":{"item":{"id_str":"1280062921832923142","modules":[
+	  {"module_top":{"display":{"album":{"pics":[{"url":"http://i0.hdslb.com/bfs/a.png"}]}}}},
+	  {"module_author":{"name":"史诗级韭菜","pub_time":"编辑于 2026年12月10日 12:22","pub_ts":"1796876274"}},
+	  {"module_content":{"paragraphs":[{"text":{"nodes":[{"word":{"words":"现在市场对物业股的态度\n\n正文"}}]}}]}}
+	]}}}`)
+	got, err := parseDetail(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Author != "史诗级韭菜" || got.PubTS != 1796876274 || got.Images[0] != "https://i0.hdslb.com/bfs/a.png" {
+		t.Fatalf("%+v", got)
+	}
+	if !strings.Contains(got.Text, "正文") {
+		t.Fatal(got.Text)
+	}
+}
+
+type memSource struct {
+	items   []post
+	details map[string]post
+}
+
+func (m *memSource) List(context.Context, int64) ([]post, error) { return m.items, nil }
+func (m *memSource) Detail(_ context.Context, id string) (post, error) {
+	return m.details[id], nil
+}
+
+type memSend struct{ cards []card }
+
+func (m *memSend) Send(_ context.Context, c card) error {
+	m.cards = append(m.cards, c)
+	return nil
+}
+
+func TestBaselineThenEditAndNew(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "var", "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	original := post{ID: "1", Author: "史诗级韭菜", Summary: "标题", Text: "标题\n\n原文导致嫁不出去", PubTS: 1796876274}
+	src := &memSource{items: []post{original}, details: map[string]post{"1": original}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshCount: 3, DetailRefreshEvery: time.Hour, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test", SQLitePath: filepath.Join(dir, "var", "state.db")},
+		Store:  st,
+		Source: src,
+		Send:   send,
+		Now:    func() time.Time { return time.Unix(1700000000, 0) },
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 0 {
+		t.Fatalf("baseline sent %+v", send.cards)
+	}
+	edited := original
+	edited.Text = "标题\n\n原文彻底嫁不出去了"
+	edited.Summary = "标题\n\n原文彻底嫁不出去了"
+	src.details["1"] = edited
+	src.items[0] = edited
+	app.Now = func() time.Time { return time.Unix(1700001000, 0) }
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 1 || !strings.Contains(send.cards[0].Title, "编辑了动态") {
+		t.Fatalf("edit cards %+v", send.cards)
+	}
+	fresh := post{ID: "2", Author: "史诗级韭菜", Summary: "新的一条", Text: "新的一条\n\n内容", PubTS: 1797000000}
+	src.items = []post{fresh, edited}
+	src.details["2"] = fresh
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 2 || !strings.Contains(send.cards[1].Title, "发布了新动态") {
+		t.Fatalf("new cards %+v", send.cards)
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 2 {
+		t.Fatalf("duplicate send %d", len(send.cards))
+	}
+}
+
+func TestFeishuSignAndReject(t *testing.T) {
+	if feishuSign("1700000000", "secret") == "" {
+		t.Fatal("empty sign")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0}`))
+	}))
+	defer srv.Close()
+	err := feishu{Webhook: srv.URL, HTTP: srv.Client()}.Send(context.Background(), card{Template: "blue", Title: "测试", Body: "正文", Link: "https://www.bilibili.com/opus/1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigRejectsFastPoll(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("bilibili:\n  mid: 1\n  interval_seconds: 5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(dir); err == nil {
+		t.Fatal("expected reject")
+	}
+}

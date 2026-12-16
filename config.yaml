@@ -1,0 +1,19 @@
+bilibili:
+  # 史诗级韭菜。2026-12-10 的「现在市场对物业股的态度」就是这个账号。
+  mid: 322005137
+  # 原来飞书卡片标题用的名字。留空则用 B 站昵称。
+  display_name: 呆咪
+  interval_seconds: 60
+  # 列表摘要不变时，仍定期回读最新几条详情，用来发现后半段被编辑。
+  detail_refresh_count: 3
+  detail_refresh_seconds: 180
+  # 空库首次启动只记基线，不补发。需要补发时用命令 catchup。
+  catchup_since: ""
+  catchup_limit: 20
+notification:
+  mode: feishu_group
+  group:
+    webhook_env: FEISHU_WEBHOOK
+    secret_env: FEISHU_WEBHOOK_SECRET
+state:
+  sqlite: var/state.db

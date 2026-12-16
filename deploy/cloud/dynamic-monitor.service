@@ -1,0 +1,13 @@
+[Unit]
+Description=Bilibili dynamic monitor
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/bilibili-dynamic-monitor
+ExecStart=/opt/bilibili-dynamic-monitor/monitor --root /opt/bilibili-dynamic-monitor run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

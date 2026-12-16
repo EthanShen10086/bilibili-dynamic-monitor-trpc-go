@@ -1,0 +1,304 @@
+package monitor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Status is the process health snapshot served by tRPC-Go.
+type Status struct {
+	UpdatedAt time.Time `json:"updated_at"`
+	Mid       int64     `json:"mid"`
+	Author    string    `json:"author"`
+	CardName  string    `json:"card_name"`
+	LastPoll  time.Time `json:"last_poll"`
+	LastError string    `json:"last_error"`
+	Tracked   int       `json:"tracked"`
+	LastOpus  string    `json:"last_opus"`
+	LastText  string    `json:"last_text"`
+	Webhook   bool      `json:"webhook_configured"`
+	Interval  int       `json:"interval_seconds"`
+}
+
+type app struct {
+	Config Config
+	Store  *store
+	Source source
+	Send   sender
+	Now    func() time.Time
+	Delay  time.Duration
+
+	mu    sync.Mutex
+	state Status
+}
+
+func (a *app) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+func prepare(root string) (*app, error) {
+	cfg, err := LoadConfig(root)
+	if err != nil {
+		return nil, err
+	}
+	st, err := openStore(cfg.SQLitePath)
+	if err != nil {
+		return nil, err
+	}
+	buvid, err := st.Meta("buvid3")
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	if buvid == "" {
+		buvid = fmt.Sprintf("%dinfoc", time.Now().UnixNano())
+		if err := st.SetMeta("buvid3", buvid); err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+	}
+	a := &app{
+		Config: cfg,
+		Store:  st,
+		Source: newBiliClient(buvid),
+		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret},
+		Now:    time.Now,
+		Delay:  200 * time.Millisecond,
+	}
+	a.write(Status{
+		UpdatedAt: a.now(),
+		Mid:       cfg.Mid,
+		CardName:  cfg.Name(""),
+		Webhook:   cfg.Webhook != "",
+		Interval:  int(cfg.Interval / time.Second),
+	})
+	return a, nil
+}
+
+func (a *app) Loop(ctx context.Context) error {
+	wait := time.Duration(0)
+	for {
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+		}
+		err := a.Poll(ctx)
+		a.note(err)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			if be, ok := err.(*biliError); ok && be.Retry {
+				if wait < a.Config.Interval {
+					wait = a.Config.Interval
+				}
+				wait *= 2
+				if wait > 15*time.Minute {
+					wait = 15 * time.Minute
+				}
+				continue
+			}
+		}
+		wait = a.Config.Interval
+	}
+}
+
+func (a *app) Poll(ctx context.Context) error {
+	items, err := a.Source.List(ctx, a.Config.Mid)
+	if err != nil {
+		return err
+	}
+	boot, err := a.Store.Meta("bootstrapped")
+	if err != nil {
+		return err
+	}
+	first := boot != "1"
+	var author string
+	var newest post
+	for i, item := range items {
+		current, err := a.syncOne(ctx, item, i, first)
+		if err != nil {
+			return err
+		}
+		if author == "" && current.Author != "" {
+			author = current.Author
+		}
+		if i == 0 {
+			newest = current
+		}
+	}
+	if err := a.flush(ctx); err != nil {
+		return err
+	}
+	if first {
+		if err := a.Store.SetMeta("bootstrapped", "1"); err != nil {
+			return err
+		}
+	}
+	n, err := a.Store.Count()
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.state.Author = author
+	a.state.CardName = a.Config.Name(author)
+	a.state.Tracked = n
+	a.state.LastOpus = newest.ID
+	a.state.LastText = newest.Summary
+	if a.state.LastText == "" {
+		a.state.LastText = newest.Text
+	}
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (post, error) {
+	known, ok, err := a.Store.Get(item.ID)
+	if err != nil {
+		return post{}, err
+	}
+	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
+	if ok && !refresh && known.Hash == known.NotifiedHash && item.Summary != "" && item.Summary == known.Summary {
+		return known.post, nil
+	}
+	if a.Delay > 0 {
+		timer := time.NewTimer(a.Delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return post{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	current, err := a.Source.Detail(ctx, item.ID)
+	if err != nil {
+		return post{}, err
+	}
+	if item.Summary != "" {
+		current.Summary = item.Summary
+	}
+	currentHash := fingerprint(current)
+	saved := row{post: current, Hash: currentHash, DetailAt: a.now(), NotifiedHash: currentHash}
+	if !ok {
+		if !first {
+			saved.NotifiedHash = ""
+			if err := a.Store.Save(saved); err != nil {
+				return post{}, err
+			}
+			return current, a.Store.Enqueue(true, current, post{})
+		}
+		return current, a.Store.Save(saved)
+	}
+	saved.NotifiedHash = known.NotifiedHash
+	if currentHash == known.NotifiedHash {
+		return current, a.Store.Save(saved)
+	}
+	if err := a.Store.Save(saved); err != nil {
+		return post{}, err
+	}
+	return current, a.Store.Enqueue(false, current, known.post)
+}
+
+func (a *app) flush(ctx context.Context) error {
+	jobs, err := a.Store.Jobs()
+	if err != nil {
+		return err
+	}
+	if len(jobs) == 0 {
+		return nil
+	}
+	if a.Config.Webhook == "" {
+		return fmt.Errorf("有 %d 条动态待发送，还没有配置飞书 Webhook", len(jobs))
+	}
+	for _, j := range jobs {
+		if err := a.Send.Send(ctx, buildCard(a.Config.Name(j.Current.Author), j.Fresh, j.Current, j.Previous)); err != nil {
+			return err
+		}
+		if err := a.Store.Ack(j.Current.ID, fingerprint(j.Current)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *app) note(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.state.UpdatedAt = a.now()
+	a.state.LastPoll = a.now()
+	a.state.Interval = int(a.Config.Interval / time.Second)
+	a.state.Webhook = a.Config.Webhook != ""
+	if err != nil {
+		a.state.LastError = err.Error()
+	} else {
+		a.state.LastError = ""
+	}
+	a.persistLocked()
+}
+
+func (a *app) write(s Status) {
+	a.mu.Lock()
+	a.state = s
+	a.persistLocked()
+	a.mu.Unlock()
+}
+
+func (a *app) persistLocked() {
+	dir := filepath.Join(a.Config.Root, "var")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	b, err := json.Marshal(a.state)
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, "status.json.tmp")
+	if os.WriteFile(tmp, b, 0o644) != nil {
+		return
+	}
+	_ = os.Rename(tmp, filepath.Join(dir, "status.json"))
+}
+
+func (a *app) snapshot() Status {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state
+}
+
+// Runner is the long-running monitor hosted by tRPC-Go.
+type Runner struct{ *app }
+
+func Open(root string) (*Runner, error) {
+	a, err := prepare(root)
+	if err != nil {
+		return nil, err
+	}
+	return &Runner{a}, nil
+}
+
+func (r *Runner) Close() error { return r.Store.Close() }
+
+func (r *Runner) Loop(ctx context.Context) error { return r.app.Loop(ctx) }
+
+func (r *Runner) Snapshot() Status { return r.snapshot() }
+
+func (s Status) Live(now time.Time) bool {
+	window := time.Duration(s.Interval)*time.Second*3 + 30*time.Second
+	if window < time.Minute {
+		window = time.Minute
+	}
+	return !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < window
+}

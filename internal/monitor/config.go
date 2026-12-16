@@ -1,0 +1,155 @@
+package monitor
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Root               string
+	Mid                int64
+	DisplayName        string
+	Interval           time.Duration
+	DetailRefreshCount int
+	DetailRefreshEvery time.Duration
+	CatchupSince       time.Time
+	CatchupLimit       int
+	Webhook            string
+	Secret             string
+	SQLitePath         string
+}
+
+type fileConfig struct {
+	Bilibili struct {
+		Mid                  int64  `yaml:"mid"`
+		DisplayName          string `yaml:"display_name"`
+		IntervalSeconds      int    `yaml:"interval_seconds"`
+		DetailRefreshCount   int    `yaml:"detail_refresh_count"`
+		DetailRefreshSeconds int    `yaml:"detail_refresh_seconds"`
+		CatchupSince         string `yaml:"catchup_since"`
+		CatchupLimit         int    `yaml:"catchup_limit"`
+	} `yaml:"bilibili"`
+	Notification struct {
+		Mode  string `yaml:"mode"`
+		Group struct {
+			WebhookEnv string `yaml:"webhook_env"`
+			SecretEnv  string `yaml:"secret_env"`
+		} `yaml:"group"`
+	} `yaml:"notification"`
+	State struct {
+		SQLite string `yaml:"sqlite"`
+	} `yaml:"state"`
+}
+
+func LoadEnv(root string) {
+	b, err := os.ReadFile(filepath.Join(root, ".env"))
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		val = strings.Trim(strings.TrimSpace(val), `"'`)
+		if _, exists := os.LookupEnv(key); !exists {
+			_ = os.Setenv(key, val)
+		}
+	}
+}
+
+func LoadConfig(root string) (Config, error) {
+	LoadEnv(root)
+	b, err := os.ReadFile(filepath.Join(root, "config.yaml"))
+	if err != nil {
+		return Config{}, fmt.Errorf("读取 config.yaml: %w", err)
+	}
+	var f fileConfig
+	if err := yaml.Unmarshal(b, &f); err != nil {
+		return Config{}, fmt.Errorf("config.yaml 无法解析: %w", err)
+	}
+	if f.Bilibili.Mid <= 0 {
+		return Config{}, fmt.Errorf("config.yaml 缺少 bilibili.mid")
+	}
+	if f.Notification.Mode != "" && f.Notification.Mode != "feishu_group" {
+		return Config{}, fmt.Errorf("只支持 feishu_group")
+	}
+	interval := f.Bilibili.IntervalSeconds
+	if interval == 0 {
+		interval = 60
+	}
+	if interval < 20 {
+		return Config{}, fmt.Errorf("interval_seconds 不能小于 20")
+	}
+	refreshEvery := f.Bilibili.DetailRefreshSeconds
+	if refreshEvery == 0 {
+		refreshEvery = 180
+	}
+	refreshCount := f.Bilibili.DetailRefreshCount
+	if refreshCount == 0 {
+		refreshCount = 3
+	}
+	limit := f.Bilibili.CatchupLimit
+	if limit == 0 {
+		limit = 20
+	}
+	var since time.Time
+	if strings.TrimSpace(f.Bilibili.CatchupSince) != "" {
+		since, err = time.Parse(time.RFC3339, strings.TrimSpace(f.Bilibili.CatchupSince))
+		if err != nil {
+			return Config{}, fmt.Errorf("catchup_since 需要 RFC3339 时间: %w", err)
+		}
+	}
+	webhookEnv := f.Notification.Group.WebhookEnv
+	if webhookEnv == "" {
+		webhookEnv = "FEISHU_WEBHOOK"
+	}
+	secretEnv := f.Notification.Group.SecretEnv
+	if secretEnv == "" {
+		secretEnv = "FEISHU_WEBHOOK_SECRET"
+	}
+	sqlitePath := f.State.SQLite
+	if sqlitePath == "" {
+		sqlitePath = "var/state.db"
+	}
+	if !filepath.IsAbs(sqlitePath) {
+		sqlitePath = filepath.Join(root, sqlitePath)
+	}
+	webhook := strings.TrimSpace(os.Getenv(webhookEnv))
+	if webhook != "" && !strings.HasPrefix(webhook, "https://open.feishu.cn/open-apis/bot/v2/hook/") {
+		return Config{}, fmt.Errorf("飞书 Webhook 地址不正确")
+	}
+	return Config{
+		Root:               root,
+		Mid:                f.Bilibili.Mid,
+		DisplayName:        strings.TrimSpace(f.Bilibili.DisplayName),
+		Interval:           time.Duration(interval) * time.Second,
+		DetailRefreshCount: refreshCount,
+		DetailRefreshEvery: time.Duration(refreshEvery) * time.Second,
+		CatchupSince:       since,
+		CatchupLimit:       limit,
+		Webhook:            webhook,
+		Secret:             os.Getenv(secretEnv),
+		SQLitePath:         sqlitePath,
+	}, nil
+}
+
+func (c Config) Name(author string) string {
+	if c.DisplayName != "" {
+		return c.DisplayName
+	}
+	if author != "" {
+		return author
+	}
+	return "博主"
+}
