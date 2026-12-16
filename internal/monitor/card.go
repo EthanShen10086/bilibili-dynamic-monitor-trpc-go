@@ -16,6 +16,9 @@ type post struct {
 	Summary     string
 	CommentType int
 	CommentID   string
+	Pinned      bool
+	Jump        string
+	Ready       bool
 	PinRPID     string
 	PinUser     string
 	PinText     string
@@ -25,6 +28,12 @@ type post struct {
 }
 
 func (p post) Link() string {
+	if p.Jump != "" {
+		if strings.HasPrefix(p.Jump, "//") {
+			return "https:" + p.Jump
+		}
+		return p.Jump
+	}
 	return "https://www.bilibili.com/opus/" + p.ID
 }
 

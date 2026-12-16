@@ -233,18 +233,63 @@ func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool
 }
 
 func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
-	body, err := c.signed(ctx, "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/feed/space", map[string]string{
-		"host_mid": strconv.FormatInt(mid, 10),
-		"offset":   "",
+	body, err := c.signed(ctx, "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space", map[string]string{
+		"host_mid":        strconv.FormatInt(mid, 10),
+		"offset":          "",
+		"timezone_offset": "-480",
+		"platform":        "web",
+		"web_location":    "333.1387",
+		"features":        "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion,onlyfansAssetsV2,ugcDelete,onlyfansQaCard",
 	}, "https://space.bilibili.com/"+strconv.FormatInt(mid, 10)+"/dynamic")
 	if err != nil {
 		return nil, err
 	}
+	posts, err := parseSpaceFeed(body)
+	if err != nil {
+		return nil, err
+	}
+	if len(posts) == 0 {
+		return nil, &biliError{Code: -1, Text: "动态列表是空的", Retry: true}
+	}
+	return posts, nil
+}
+
+func parseSpaceFeed(body []byte) ([]post, error) {
 	var out struct {
 		Data struct {
 			Items []struct {
-				OpusID  string `json:"opus_id"`
-				Content string `json:"content"`
+				ID    string `json:"id_str"`
+				Type  string `json:"type"`
+				Basic struct {
+					CommentType int    `json:"comment_type"`
+					CommentID   string `json:"comment_id_str"`
+				} `json:"basic"`
+				Modules struct {
+					Tag struct {
+						Text string `json:"text"`
+					} `json:"module_tag"`
+					Dynamic struct {
+						Desc struct {
+							Text string `json:"text"`
+						} `json:"desc"`
+						Major struct {
+							Type string `json:"type"`
+							Opus struct {
+								Title   string `json:"title"`
+								JumpURL string `json:"jump_url"`
+								Summary struct {
+									Text string `json:"text"`
+								} `json:"summary"`
+							} `json:"opus"`
+							Archive struct {
+								Title   string `json:"title"`
+								Desc    string `json:"desc"`
+								JumpURL string `json:"jump_url"`
+								Bvid    string `json:"bvid"`
+							} `json:"archive"`
+						} `json:"major"`
+					} `json:"module_dynamic"`
+				} `json:"modules"`
 			} `json:"items"`
 		} `json:"data"`
 	}
@@ -253,13 +298,45 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 	}
 	posts := make([]post, 0, len(out.Data.Items))
 	for _, item := range out.Data.Items {
-		if item.OpusID == "" {
+		if item.ID == "" {
 			continue
 		}
-		posts = append(posts, post{ID: item.OpusID, Summary: strings.TrimSpace(item.Content)})
-	}
-	if len(posts) == 0 {
-		return nil, &biliError{Code: -1, Text: "动态列表是空的", Retry: true}
+		opus := item.Modules.Dynamic.Major.Opus
+		archive := item.Modules.Dynamic.Major.Archive
+		text := strings.TrimSpace(opus.Title)
+		jump := opus.JumpURL
+		if text == "" {
+			text = strings.TrimSpace(archive.Title)
+			jump = archive.JumpURL
+		}
+		if text == "" {
+			text = strings.TrimSpace(item.Modules.Dynamic.Desc.Text)
+		}
+		if text == "" {
+			text = strings.TrimSpace(opus.Summary.Text)
+		}
+		bodyText := text
+		if extra := strings.TrimSpace(archive.Desc); extra != "" && archive.Title != "" {
+			bodyText = strings.TrimSpace(archive.Title) + "\n\n" + extra
+		}
+		summary := bodyText
+		if i := strings.IndexByte(summary, '\n'); i >= 0 {
+			summary = strings.TrimSpace(summary[:i])
+		}
+		if jump == "" && archive.Bvid != "" {
+			jump = "https://www.bilibili.com/video/" + archive.Bvid
+		}
+		ready := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
+		posts = append(posts, post{
+			ID:          item.ID,
+			Summary:     summary,
+			Text:        bodyText,
+			Pinned:      item.Modules.Tag.Text == "置顶",
+			Jump:        jump,
+			CommentType: item.Basic.CommentType,
+			CommentID:   item.Basic.CommentID,
+			Ready:       ready && bodyText != "",
+		})
 	}
 	return posts, nil
 }

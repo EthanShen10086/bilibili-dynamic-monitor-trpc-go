@@ -165,8 +165,8 @@ func ReadStatusText(root string) (string, error) {
 	if errText == "" {
 		errText = "无"
 	}
-	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n最近：%s\n飞书：%s\n最近错误：%s\n更新时间：%s",
-		s.CardName, s.Author, s.Tracked, s.LastText, wh, errText, s.UpdatedAt.Format(timeFormat)), nil
+	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n最近错误：%s\n更新时间：%s",
+		s.CardName, s.Author, s.Tracked, s.Pinned, s.LastText, wh, errText, s.UpdatedAt.Format(timeFormat)), nil
 }
 
 const timeFormat = "2006-01-02 15:04:05"

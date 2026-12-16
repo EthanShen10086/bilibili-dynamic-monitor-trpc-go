@@ -21,6 +21,7 @@ type Status struct {
 	Tracked   int       `json:"tracked"`
 	LastOpus  string    `json:"last_opus"`
 	LastText  string    `json:"last_text"`
+	Pinned    string    `json:"pinned"`
 	Webhook   bool      `json:"webhook_configured"`
 	Interval  int       `json:"interval_seconds"`
 }
@@ -73,13 +74,25 @@ func prepare(root string) (*app, error) {
 		Now:    time.Now,
 		Delay:  200 * time.Millisecond,
 	}
-	a.write(Status{
+	n, _ := st.Count()
+	a.state = Status{
 		UpdatedAt: a.now(),
 		Mid:       cfg.Mid,
 		CardName:  cfg.Name(""),
+		Tracked:   n,
 		Webhook:   cfg.Webhook != "",
 		Interval:  int(cfg.Interval / time.Second),
-	})
+	}
+	if b, err := os.ReadFile(filepath.Join(cfg.Root, "var", "status.json")); err == nil {
+		var prev Status
+		if json.Unmarshal(b, &prev) == nil {
+			a.state.Author = prev.Author
+			a.state.LastOpus = prev.LastOpus
+			a.state.LastText = prev.LastText
+			a.state.Pinned = prev.Pinned
+		}
+	}
+	a.persistLocked()
 	return a, nil
 }
 
@@ -128,20 +141,39 @@ func (a *app) Poll(ctx context.Context) error {
 	first := boot != "1"
 	var author string
 	var newest post
+	var pinned string
+	var pollErr error
 	for i, item := range items {
 		current, err := a.syncOne(ctx, item, i, first)
 		if err != nil {
-			return err
+			if pollErr == nil {
+				pollErr = err
+			}
+			continue
 		}
 		if author == "" && current.Author != "" {
 			author = current.Author
 		}
-		if i == 0 {
+		if item.Pinned && pinned == "" {
+			pinned = item.Summary
+			if pinned == "" {
+				pinned = current.Summary
+			}
+		}
+		if !item.Pinned && newest.ID == "" {
 			newest = current
+			if newest.Summary == "" {
+				newest.Summary = item.Summary
+			}
 		}
 	}
-	if err := a.flush(ctx); err != nil {
-		return err
+	if newest.ID == "" {
+		for _, item := range items {
+			if !item.Pinned {
+				newest = item
+				break
+			}
+		}
 	}
 	if first {
 		if err := a.Store.SetMeta("bootstrapped", "1"); err != nil {
@@ -158,11 +190,15 @@ func (a *app) Poll(ctx context.Context) error {
 	a.state.Tracked = n
 	a.state.LastOpus = newest.ID
 	a.state.LastText = newest.Summary
+	a.state.Pinned = pinned
 	if a.state.LastText == "" {
 		a.state.LastText = newest.Text
 	}
 	a.mu.Unlock()
-	return nil
+	if err := a.flush(ctx); err != nil {
+		return err
+	}
+	return pollErr
 }
 
 func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (post, error) {
@@ -179,6 +215,12 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	if pinOnly {
 		return a.syncPin(ctx, known, first)
 	}
+	if item.Ready && (!ok || refresh || item.Summary != known.Summary) {
+		if err := a.pause(ctx); err != nil {
+			return post{}, err
+		}
+		return a.storePost(item, known, ok, first)
+	}
 	if err := a.pause(ctx); err != nil {
 		return post{}, err
 	}
@@ -188,6 +230,10 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	}
 	if item.Summary != "" {
 		current.Summary = item.Summary
+	}
+	current.Pinned = item.Pinned
+	if item.Jump != "" {
+		current.Jump = item.Jump
 	}
 	if err := a.fillPin(ctx, &current); err != nil {
 		return post{}, err
@@ -244,7 +290,8 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 	hash := fingerprint(current)
 	saved := row{post: current, Hash: hash, DetailAt: now, PinChecked: now}
 	if !existed {
-		if first {
+		agedPin := current.Pinned && current.PubTS > 0 && now.Unix()-current.PubTS > 48*3600
+		if first || agedPin {
 			saved.NotifiedHash = hash
 			saved.PinNotified = current.PinRPID
 			return current, a.Store.Save(saved)

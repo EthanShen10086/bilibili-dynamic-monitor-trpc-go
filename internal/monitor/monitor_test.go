@@ -11,6 +11,56 @@ import (
 	"time"
 )
 
+func TestSpaceFeedKeepsPinnedPost(t *testing.T) {
+	body := []byte(`{"data":{"items":[
+	  {"id_str":"1186979912379006998","modules":{"module_tag":{"text":"置顶"},"module_dynamic":{"major":{"opus":{"title":"最终的投资","jump_url":"//www.bilibili.com/opus/1186979912379006998"}}}}},
+	  {"id_str":"1282277767719682088","modules":{"module_dynamic":{"desc":{"text":"国家队这几天在保科技"},"major":{"opus":{"jump_url":"//www.bilibili.com/opus/1282277767719682088"}}}}}
+	]}}`)
+	posts, err := parseSpaceFeed(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 2 || !posts[0].Pinned || posts[0].Summary != "最终的投资" {
+		t.Fatalf("%+v", posts)
+	}
+	if posts[0].Link() != "https://www.bilibili.com/opus/1186979912379006998" {
+		t.Fatal(posts[0].Link())
+	}
+	if posts[1].Pinned || posts[1].Summary != "国家队这几天在保科技" {
+		t.Fatalf("%+v", posts[1])
+	}
+	video := []byte(`{"data":{"items":[{"id_str":"9","type":"DYNAMIC_TYPE_AV","basic":{"comment_type":1,"comment_id_str":"55"},"modules":{"module_dynamic":{"major":{"type":"MAJOR_TYPE_ARCHIVE","archive":{"title":"一条视频","desc":"简介","bvid":"BV1xx"}}}}}]}}`)
+	got, err := parseSpaceFeed(video)
+	if err != nil || !got[0].Ready || got[0].Link() != "https://www.bilibili.com/video/BV1xx" {
+		t.Fatalf("%v %+v", err, got)
+	}
+}
+
+func TestAgedPinnedPostIsNotAnnouncedAsNew(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetMeta("bootstrapped", "1"); err != nil {
+		t.Fatal(err)
+	}
+	pinned := post{ID: "118", Summary: "最终的投资", Text: "最终的投资\n\n正文", Pinned: true, PubTS: 1700000000}
+	src := &memSource{items: []post{pinned}, details: map[string]post{"118": pinned}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshEvery: time.Hour, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+		Store:  st, Source: src, Send: send, Now: func() time.Time { return time.Unix(1797400000, 0) },
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 0 {
+		t.Fatalf("aged pin announced: %+v", send.cards)
+	}
+}
+
 func TestMixinKey(t *testing.T) {
 	got := mixinKey("7cd084941338484aae1ad9425b84077c", "4932caff0ff746eab6f01bf08b70ac45")
 	if got != "ea1db124af3c7062474693fa704f4ff8" {
