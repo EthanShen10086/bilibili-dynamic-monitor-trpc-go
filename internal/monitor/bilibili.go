@@ -268,6 +268,11 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 					Tag struct {
 						Text string `json:"text"`
 					} `json:"module_tag"`
+					Author struct {
+						Name    string    `json:"name"`
+						PubTime string    `json:"pub_time"`
+						PubTS   flexInt64 `json:"pub_ts"`
+					} `json:"module_author"`
 					Dynamic struct {
 						Desc struct {
 							Text string `json:"text"`
@@ -303,21 +308,29 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		}
 		opus := item.Modules.Dynamic.Major.Opus
 		archive := item.Modules.Dynamic.Major.Archive
-		text := strings.TrimSpace(opus.Title)
+		title := strings.TrimSpace(opus.Title)
 		jump := opus.JumpURL
-		if text == "" {
-			text = strings.TrimSpace(archive.Title)
+		if title == "" {
+			title = strings.TrimSpace(archive.Title)
 			jump = archive.JumpURL
 		}
-		if text == "" {
-			text = strings.TrimSpace(item.Modules.Dynamic.Desc.Text)
+		body := strings.TrimSpace(opus.Summary.Text)
+		if body == "" {
+			body = strings.TrimSpace(item.Modules.Dynamic.Desc.Text)
 		}
-		if text == "" {
-			text = strings.TrimSpace(opus.Summary.Text)
+		if body == "" {
+			body = strings.TrimSpace(archive.Desc)
 		}
-		bodyText := text
-		if extra := strings.TrimSpace(archive.Desc); extra != "" && archive.Title != "" {
-			bodyText = strings.TrimSpace(archive.Title) + "\n\n" + extra
+		bodyText := title
+		if body != "" && body != title {
+			if bodyText == "" {
+				bodyText = body
+			} else {
+				bodyText = title + "\n\n" + body
+			}
+		}
+		if bodyText == "" {
+			bodyText = body
 		}
 		summary := bodyText
 		if i := strings.IndexByte(summary, '\n'); i >= 0 {
@@ -329,6 +342,9 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		ready := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
 		posts = append(posts, post{
 			ID:          item.ID,
+			Author:      item.Modules.Author.Name,
+			PubTS:       int64(item.Modules.Author.PubTS),
+			PubLabel:    item.Modules.Author.PubTime,
 			Summary:     summary,
 			Text:        bodyText,
 			Pinned:      item.Modules.Tag.Text == "置顶",

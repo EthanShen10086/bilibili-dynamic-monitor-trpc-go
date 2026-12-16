@@ -29,6 +29,15 @@ func TestSpaceFeedKeepsPinnedPost(t *testing.T) {
 	if posts[1].Pinned || posts[1].Summary != "国家队这几天在保科技" {
 		t.Fatalf("%+v", posts[1])
 	}
+	timed := []byte(`{"data":{"items":[{"id_str":"3","modules":{"module_author":{"name":"史诗级韭菜","pub_time":"2026年12月16日 11:32","pub_ts":1797391958},"module_dynamic":{"major":{"opus":{"title":"国家队这几天在保科技","summary":{"text":"科技板块ETF有不少放量信号"}}}}}}]}}`)
+	full, err := parseSpaceFeed(timed)
+	if err != nil || full[0].PubTS != 1797391958 || !strings.Contains(full[0].Text, "科技板块ETF") || !strings.HasPrefix(full[0].Text, "国家队") {
+		t.Fatalf("%v %+v", err, full)
+	}
+	card := buildCard("呆咪", true, full[0], post{})
+	if !strings.Contains(card.Body, "**国家队这几天在保科技**") || !strings.Contains(card.Body, "2026-12-16 11:32") {
+		t.Fatalf("card %s", card.Body)
+	}
 	video := []byte(`{"data":{"items":[{"id_str":"9","type":"DYNAMIC_TYPE_AV","basic":{"comment_type":1,"comment_id_str":"55"},"modules":{"module_dynamic":{"major":{"type":"MAJOR_TYPE_ARCHIVE","archive":{"title":"一条视频","desc":"简介","bvid":"BV1xx"}}}}}]}}`)
 	got, err := parseSpaceFeed(video)
 	if err != nil || !got[0].Ready || got[0].Link() != "https://www.bilibili.com/video/BV1xx" {

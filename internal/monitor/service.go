@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -130,10 +131,10 @@ func (a *app) Loop(ctx context.Context) error {
 }
 
 func (a *app) Poll(ctx context.Context) error {
-	items, err := a.Source.List(ctx, a.Config.Mid)
-	if err != nil {
+	if err := a.keepOldOnce(); err != nil {
 		return err
 	}
+	items, listErr := a.Source.List(ctx, a.Config.Mid)
 	boot, err := a.Store.Meta("bootstrapped")
 	if err != nil {
 		return err
@@ -143,6 +144,9 @@ func (a *app) Poll(ctx context.Context) error {
 	var newest post
 	var pinned string
 	var pollErr error
+	if listErr != nil {
+		pollErr = listErr
+	}
 	for i, item := range items {
 		current, err := a.syncOne(ctx, item, i, first)
 		if err != nil {
@@ -175,24 +179,29 @@ func (a *app) Poll(ctx context.Context) error {
 			}
 		}
 	}
-	if first {
+	if first && listErr == nil {
 		if err := a.Store.SetMeta("bootstrapped", "1"); err != nil {
 			return err
 		}
+	}
+	if err := a.releaseRecent(ctx); err != nil {
+		return err
 	}
 	n, err := a.Store.Count()
 	if err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.state.Author = author
-	a.state.CardName = a.Config.Name(author)
 	a.state.Tracked = n
-	a.state.LastOpus = newest.ID
-	a.state.LastText = newest.Summary
-	a.state.Pinned = pinned
-	if a.state.LastText == "" {
-		a.state.LastText = newest.Text
+	if listErr == nil {
+		a.state.Author = author
+		a.state.CardName = a.Config.Name(author)
+		a.state.LastOpus = newest.ID
+		a.state.LastText = newest.Summary
+		a.state.Pinned = pinned
+		if a.state.LastText == "" {
+			a.state.LastText = newest.Text
+		}
 	}
 	a.mu.Unlock()
 	if err := a.flush(ctx); err != nil {
@@ -201,10 +210,47 @@ func (a *app) Poll(ctx context.Context) error {
 	return pollErr
 }
 
+func (a *app) keepOldOnce() error {
+	done, err := a.Store.Meta("recent_kept")
+	if err != nil || done == "1" {
+		return err
+	}
+	if err := a.Store.KeepOld(a.now().Add(-18 * time.Hour).Unix()); err != nil {
+		return err
+	}
+	return a.Store.SetMeta("recent_kept", "1")
+}
+
+func (a *app) releaseRecent(context.Context) error {
+	pending, err := a.Store.UnsentSince(a.now().Add(-18 * time.Hour).Unix())
+	if err != nil {
+		return err
+	}
+	for _, item := range pending {
+		if err := a.Store.Enqueue("new", item, post{}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (post, error) {
 	known, ok, err := a.Store.Get(item.ID)
 	if err != nil {
 		return post{}, err
+	}
+	if ok && known.PubTS == 0 && item.PubTS > 0 {
+		known.PubTS = item.PubTS
+		if strings.TrimSpace(item.PubLabel) != "" {
+			known.PubLabel = item.PubLabel
+		}
+		known.Hash = fingerprint(known.post)
+		if known.NotifiedHash != "" {
+			known.NotifiedHash = known.Hash
+		}
+		if err := a.Store.Save(known); err != nil {
+			return post{}, err
+		}
 	}
 	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
 	unchanged := ok && known.Hash == known.NotifiedHash && item.Summary != "" && item.Summary == known.Summary
@@ -291,9 +337,12 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 	saved := row{post: current, Hash: hash, DetailAt: now, PinChecked: now}
 	if !existed {
 		agedPin := current.Pinned && current.PubTS > 0 && now.Unix()-current.PubTS > 48*3600
-		if first || agedPin {
+		age := now.Unix() - current.PubTS
+		recent := current.PubTS > 0 && age >= 0 && age <= 18*3600
+		if (first && !recent) || agedPin {
 			saved.NotifiedHash = hash
 			saved.PinNotified = current.PinRPID
+			saved.Delivered = true
 			return current, a.Store.Save(saved)
 		}
 		if err := a.Store.Save(saved); err != nil {
@@ -309,6 +358,7 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 	}
 	saved.NotifiedHash = known.NotifiedHash
 	saved.PinNotified = known.PinNotified
+	saved.Delivered = known.Delivered
 	textChanged := hash != known.Hash
 	pinChanged := current.PinRPID != "" && current.PinRPID != known.PinNotified
 	if !textChanged && !pinChanged {

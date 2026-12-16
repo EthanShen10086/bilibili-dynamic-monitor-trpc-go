@@ -18,6 +18,7 @@ type row struct {
 	Hash         string
 	NotifiedHash string
 	PinNotified  string
+	Delivered    bool
 	DetailAt     time.Time
 	PinChecked   time.Time
 }
@@ -83,6 +84,7 @@ CREATE TABLE IF NOT EXISTS meta (
 		{"pin_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"pin_notified", "TEXT NOT NULL DEFAULT ''"},
 		{"pin_checked", "INTEGER NOT NULL DEFAULT 0"},
+		{"delivered", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := s.ensureColumn("dynamics", col.name, col.def); err != nil {
 			return err
@@ -203,9 +205,9 @@ func (s *store) Ack(id, kind, hash, pin string) error {
 		return err
 	}
 	if kind == "pin" {
-		_, err = tx.Exec(`UPDATE dynamics SET pin_notified = ? WHERE opus_id = ?`, pin, id)
+		_, err = tx.Exec(`UPDATE dynamics SET pin_notified = ?, delivered = 1 WHERE opus_id = ?`, pin, id)
 	} else {
-		_, err = tx.Exec(`UPDATE dynamics SET notified_hash = ? WHERE opus_id = ?`, hash, id)
+		_, err = tx.Exec(`UPDATE dynamics SET notified_hash = ?, delivered = 1 WHERE opus_id = ?`, hash, id)
 	}
 	if err != nil {
 		_ = tx.Rollback()
@@ -228,8 +230,9 @@ func (s *store) Get(id string) (row, bool, error) {
 	var r row
 	var images string
 	var detailAt, pinChecked int64
-	err := s.db.QueryRow(`SELECT opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked FROM dynamics WHERE opus_id = ?`, id).
-		Scan(&r.ID, &r.PubTS, &r.PubLabel, &r.Author, &r.Summary, &r.Text, &images, &r.Hash, &r.NotifiedHash, &detailAt, &r.CommentType, &r.CommentID, &r.PinRPID, &r.PinUser, &r.PinText, &r.PinLikes, &r.PinReplies, &r.PinAt, &r.PinNotified, &pinChecked)
+	var delivered int
+	err := s.db.QueryRow(`SELECT opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked, delivered FROM dynamics WHERE opus_id = ?`, id).
+		Scan(&r.ID, &r.PubTS, &r.PubLabel, &r.Author, &r.Summary, &r.Text, &images, &r.Hash, &r.NotifiedHash, &detailAt, &r.CommentType, &r.CommentID, &r.PinRPID, &r.PinUser, &r.PinText, &r.PinLikes, &r.PinReplies, &r.PinAt, &r.PinNotified, &pinChecked, &delivered)
 	if err == sql.ErrNoRows {
 		return row{}, false, nil
 	}
@@ -241,6 +244,7 @@ func (s *store) Get(id string) (row, bool, error) {
 	}
 	r.DetailAt = time.Unix(detailAt, 0)
 	r.PinChecked = time.Unix(pinChecked, 0)
+	r.Delivered = delivered == 1
 	return r, true, nil
 }
 
@@ -249,8 +253,12 @@ func (s *store) Save(r row) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO dynamics (opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	delivered := 0
+	if r.Delivered {
+		delivered = 1
+	}
+	_, err = s.db.Exec(`INSERT INTO dynamics (opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked, delivered)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(opus_id) DO UPDATE SET
   pub_ts = excluded.pub_ts,
   pub_label = excluded.pub_label,
@@ -270,9 +278,36 @@ ON CONFLICT(opus_id) DO UPDATE SET
   pin_replies = excluded.pin_replies,
   pin_at = excluded.pin_at,
   pin_notified = excluded.pin_notified,
-  pin_checked = excluded.pin_checked`,
-		r.ID, r.PubTS, r.PubLabel, r.Author, r.Summary, r.Text, string(images), r.Hash, r.NotifiedHash, r.DetailAt.Unix(), r.CommentType, r.CommentID, r.PinRPID, r.PinUser, r.PinText, r.PinLikes, r.PinReplies, r.PinAt, r.PinNotified, r.PinChecked.Unix())
+  pin_checked = excluded.pin_checked,
+  delivered = excluded.delivered`,
+		r.ID, r.PubTS, r.PubLabel, r.Author, r.Summary, r.Text, string(images), r.Hash, r.NotifiedHash, r.DetailAt.Unix(), r.CommentType, r.CommentID, r.PinRPID, r.PinUser, r.PinText, r.PinLikes, r.PinReplies, r.PinAt, r.PinNotified, r.PinChecked.Unix(), delivered)
 	return err
+}
+
+func (s *store) KeepOld(cutoff int64) error {
+	_, err := s.db.Exec(`UPDATE dynamics SET delivered = 1 WHERE delivered = 0 AND (pub_ts = 0 OR pub_ts < ?)`, cutoff)
+	return err
+}
+
+func (s *store) UnsentSince(cutoff int64) ([]post, error) {
+	rows, err := s.db.Query(`SELECT opus_id, pub_ts, pub_label, author, summary, text, images, comment_type, comment_id FROM dynamics WHERE delivered = 0 AND pub_ts >= ? ORDER BY pub_ts`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var posts []post
+	for rows.Next() {
+		var p post
+		var images string
+		if err := rows.Scan(&p.ID, &p.PubTS, &p.PubLabel, &p.Author, &p.Summary, &p.Text, &images, &p.CommentType, &p.CommentID); err != nil {
+			return nil, err
+		}
+		if images != "" && json.Unmarshal([]byte(images), &p.Images) != nil {
+			return nil, fmt.Errorf("图片记录损坏")
+		}
+		posts = append(posts, p)
+	}
+	return posts, rows.Err()
 }
 
 func (s *store) Count() (int, error) {

@@ -57,7 +57,7 @@ func splitLead(text string) (lead, rest string) {
 	head, tail, ok := strings.Cut(text, "\n")
 	head = strings.TrimSpace(head)
 	tail = strings.TrimSpace(tail)
-	if ok && head != "" && tail != "" && len([]rune(head)) <= 40 {
+	if ok && head != "" && tail != "" {
 		return head, tail
 	}
 	return "", text
