@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"crypto/md5"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -135,6 +136,14 @@ func (c *biliClient) signed(ctx context.Context, raw string, params map[string]s
 	return nil, last
 }
 
+func dmImgToken(raw string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(raw))
+	if len(encoded) >= 2 {
+		return encoded[:len(encoded)-2]
+	}
+	return encoded
+}
+
 func cloneParams(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {
@@ -239,7 +248,14 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 		"timezone_offset": "-480",
 		"platform":        "web",
 		"web_location":    "333.1387",
-		"features":        "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion,onlyfansAssetsV2,ugcDelete,onlyfansQaCard",
+		"features":        "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardUser",
+		// 空间页会带上这些参数。缺少时接口仍返回 code 0，但 items 是空的。
+		"dm_img_list":      "[]",
+		"dm_img_str":       dmImgToken("WebGL 1.0 (OpenGL ES 2.0 Chromium)"),
+		"dm_cover_img_str": dmImgToken("ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)Google Inc. (Apple)"),
+		"dm_img_inter":     `{"ds":[],"wh":[5123,5241,81],"of":[92,184,92]}`,
+		"x-bili-locale-json":     `{"c_locale":{"language":"zh","script":"Hans"},"always_translate":false}`,
+		"x-bili-device-req-json": `{"platform":"web","device":"pc","spmid":"333.1387","mobi_app":"web_cn"}`,
 	}, "https://space.bilibili.com/"+strconv.FormatInt(mid, 10)+"/dynamic")
 	if err != nil {
 		return nil, err
