@@ -358,7 +358,14 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		if i := strings.IndexByte(summary, '\n'); i >= 0 {
 			summary = strings.TrimSpace(summary[:i])
 		}
-		if jump == "" && archive.Bvid != "" {
+		video := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
+		if video {
+			if archive.JumpURL != "" {
+				jump = archive.JumpURL
+			} else if archive.Bvid != "" {
+				jump = "https://www.bilibili.com/video/" + archive.Bvid
+			}
+		} else if jump == "" && archive.Bvid != "" {
 			jump = "https://www.bilibili.com/video/" + archive.Bvid
 		}
 		var images []string
@@ -371,7 +378,6 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		for _, cover := range article.Covers {
 			images = appendImage(images, cover)
 		}
-		video := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
 		if video {
 			if cover := normalizeImageURL(archive.Cover); cover != "" {
 				images = []string{cover}

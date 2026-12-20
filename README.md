@@ -8,17 +8,30 @@
 
 ## 本机
 
-需要 Go 1.26 或更新。
+需要 Go 1.26 或更新。launchd 跑的是 `dist/monitor`。
 
 ```sh
 make build
 cp .env.example .env
 chmod 600 .env
-# 在目标飞书群添加自定义机器人，打开签名校验，把地址和密钥写入 .env
-./bin/monitor check-config --probe
-./bin/monitor test-notification
-./bin/monitor service install
-./bin/monitor service health
+# 在「史诗级韭菜」群添加自定义机器人，打开签名校验，把地址和密钥写入 .env
+# 配图预览还要把飞书自建应用的 FEISHU_APP_ID 和 FEISHU_APP_SECRET 写入 .env
+./dist/monitor check-config --probe
+./dist/monitor test-notification
+./dist/monitor service install
+./dist/monitor service health
+```
+
+已经装过服务时，更新这一支代码后：
+
+```sh
+git fetch origin cursor/feishu-inline-images-b7e0
+git checkout cursor/feishu-inline-images-b7e0
+git pull origin cursor/feishu-inline-images-b7e0
+make build
+./dist/monitor service start
+./dist/monitor service health
+./dist/monitor check-config
 ```
 
 首次启动会把最近一天里还没发过的动态补进群，更早的只记成基线。之后的新动态和编辑会发。要补最近几条：

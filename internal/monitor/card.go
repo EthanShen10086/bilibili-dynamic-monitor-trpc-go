@@ -30,13 +30,20 @@ type post struct {
 }
 
 func (p post) Link() string {
+	link := ""
 	if p.Jump != "" {
 		if strings.HasPrefix(p.Jump, "//") {
-			return "https:" + p.Jump
+			link = "https:" + p.Jump
+		} else {
+			link = p.Jump
 		}
-		return p.Jump
+	} else {
+		link = "https://www.bilibili.com/opus/" + p.ID
 	}
-	return "https://www.bilibili.com/opus/" + p.ID
+	if strings.Contains(link, "space.bilibili.com") {
+		return "https://www.bilibili.com/opus/" + p.ID
+	}
+	return link
 }
 
 func (p post) When() string {
@@ -124,16 +131,18 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 func buildVideoCard(name string, current post) card {
 	lead, rest := splitLead(current.Text)
 	body := escapeLark(current.Text)
-	footer := ""
 	if lead != "" {
 		body = "**" + escapeLark(lead) + "**"
-		footer = escapeLark(rest)
-	}
-	if when := current.When(); when != "" {
-		if footer != "" {
-			footer += "\n\n"
+		if rest != "" {
+			body += "\n\n" + escapeLark(rest)
 		}
-		footer += "发布时间：" + escapeLark(when)
+	}
+	if strings.TrimSpace(body) == "" {
+		body = "（无标题）"
+	}
+	footer := ""
+	if when := current.When(); when != "" {
+		footer = "发布时间：" + escapeLark(when)
 	}
 	if length := formatDuration(current.Duration); length != "" {
 		if footer != "" {

@@ -264,6 +264,14 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 			known.Jump = item.Jump
 			filled = true
 		}
+		if item.Video && item.Jump != "" && known.Jump != item.Jump && strings.Contains(item.Jump, "/video/") {
+			known.Jump = item.Jump
+			filled = true
+		}
+		if len(known.Images) == 0 && len(item.Images) > 0 {
+			known.Images = item.Images
+			filled = true
+		}
 		if filled {
 			known.Hash = fingerprint(known.post)
 			if known.NotifiedHash != "" {

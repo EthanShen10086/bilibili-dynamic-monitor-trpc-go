@@ -43,6 +43,9 @@ func (f feishu) Send(ctx context.Context, c card) error {
 	if err != nil {
 		return err
 	}
+	if len(c.Images) > 0 && f.AppID != "" && f.AppSecret != "" && len(keys) == 0 {
+		return fmt.Errorf("配图没有上传成功")
+	}
 	payload := cardPayload(c, keys)
 	if f.Secret != "" {
 		stamp := strconv.FormatInt(time.Now().Unix(), 10)
