@@ -180,11 +180,17 @@ func TestParseDetail(t *testing.T) {
 
 type memSource struct {
 	items   []post
+	listErr error
 	details map[string]post
 	pinFn   func(context.Context, int, string) (pinInfo, bool, error)
 }
 
-func (m *memSource) List(context.Context, int64) ([]post, error) { return m.items, nil }
+func (m *memSource) List(context.Context, int64) ([]post, error) {
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
+	return m.items, nil
+}
 func (m *memSource) Detail(_ context.Context, id string) (post, error) {
 	return m.details[id], nil
 }
@@ -660,6 +666,53 @@ func TestFeishuSignAndReject(t *testing.T) {
 	err := feishu{Webhook: srv.URL, HTTP: srv.Client()}.Send(context.Background(), card{Template: "blue", Title: "测试", Body: "正文", Link: "https://www.bilibili.com/opus/1"})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEmptySpaceFeedIsNotASuccessfulPoll(t *testing.T) {
+	empty := []byte(`{"code":0,"message":"0","ttl":1,"data":{"has_more":false,"items":[],"offset":""}}`)
+	n, err := spaceFeedItemCount(empty)
+	if err != nil || n != 0 {
+		t.Fatalf("count %d %v", n, err)
+	}
+	posts, err := parseSpaceFeed(empty)
+	if err != nil || len(posts) != 0 {
+		t.Fatalf("parsed %+v %v", posts, err)
+	}
+
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "var", "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetMeta("bootstrapped", "1"); err != nil {
+		t.Fatal(err)
+	}
+	known := post{ID: "1283927035171831824", Author: "史诗级韭菜", Summary: "【直播回放】每周聊聊天 2026年12月20日19点场", Text: "【直播回放】每周聊聊天 2026年12月20日19点场", PubTS: 1797775958, Ready: true}
+	if err := st.Save(row{post: known, Hash: fingerprint(known), NotifiedHash: fingerprint(known), Delivered: true, DetailAt: time.Unix(1797775958, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	src := &memSource{listErr: &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshEvery: time.Hour, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test", SQLitePath: filepath.Join(dir, "var", "state.db")},
+		Store:  st, Source: src, Send: send, Now: func() time.Time { return time.Unix(1797777000, 0) },
+		state: Status{LastOpus: known.ID, LastText: known.Summary, Pinned: "最终的投资", Author: known.Author},
+	}
+	err = app.Poll(context.Background())
+	if err == nil || err.Error() != "动态列表是空的：B 站返回 code 0 且 items 为空" {
+		t.Fatalf("poll err %v", err)
+	}
+	app.note(err)
+	if app.state.LastOpus != known.ID || app.state.LastText != known.Summary || app.state.Pinned != "最终的投资" {
+		t.Fatalf("lost last known %+v", app.state)
+	}
+	if app.state.LastError != err.Error() {
+		t.Fatalf("status %q", app.state.LastError)
+	}
+	if len(send.cards) != 0 {
+		t.Fatalf("resent %+v", send.cards)
 	}
 }
 

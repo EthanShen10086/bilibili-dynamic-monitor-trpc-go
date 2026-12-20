@@ -249,25 +249,45 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 		"platform":        "web",
 		"web_location":    "333.1387",
 		"features":        "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardUser",
-		// 空间页会带上这些参数。缺少时接口仍返回 code 0，但 items 是空的。
-		"dm_img_list":      "[]",
-		"dm_img_str":       dmImgToken("WebGL 1.0 (OpenGL ES 2.0 Chromium)"),
-		"dm_cover_img_str": dmImgToken("ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)Google Inc. (Apple)"),
-		"dm_img_inter":     `{"ds":[],"wh":[5123,5241,81],"of":[92,184,92]}`,
+		// 空间页会带上这些参数。缺少时接口常返回 code 0，但 items 是空的。
+		// 参数齐全时仍可能偶发空列表，空响应不能当成没有新动态。
+		"dm_img_list":            "[]",
+		"dm_img_str":             dmImgToken("WebGL 1.0 (OpenGL ES 2.0 Chromium)"),
+		"dm_cover_img_str":       dmImgToken("ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)Google Inc. (Apple)"),
+		"dm_img_inter":           `{"ds":[],"wh":[5123,5241,81],"of":[92,184,92]}`,
 		"x-bili-locale-json":     `{"c_locale":{"language":"zh","script":"Hans"},"always_translate":false}`,
 		"x-bili-device-req-json": `{"platform":"web","device":"pc","spmid":"333.1387","mobi_app":"web_cn"}`,
 	}, "https://space.bilibili.com/"+strconv.FormatInt(mid, 10)+"/dynamic")
 	if err != nil {
 		return nil, err
 	}
+	rawItems, err := spaceFeedItemCount(body)
+	if err != nil {
+		return nil, err
+	}
+	if rawItems == 0 {
+		return nil, &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true}
+	}
 	posts, err := parseSpaceFeed(body)
 	if err != nil {
 		return nil, err
 	}
 	if len(posts) == 0 {
-		return nil, &biliError{Code: -1, Text: "动态列表是空的", Retry: true}
+		return nil, &biliError{Code: -1, Text: "动态列表是空的：接口有条目但没有解析出动态", Retry: true}
 	}
 	return posts, nil
+}
+
+func spaceFeedItemCount(body []byte) (int, error) {
+	var out struct {
+		Data struct {
+			Items []json.RawMessage `json:"items"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &out) != nil {
+		return 0, &biliError{Code: -1, Text: "动态列表无法解析", Retry: true}
+	}
+	return len(out.Data.Items), nil
 }
 
 func parseSpaceFeed(body []byte) ([]post, error) {

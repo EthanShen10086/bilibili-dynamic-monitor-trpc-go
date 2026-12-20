@@ -42,6 +42,11 @@ func plistPath() string {
 }
 
 func installService(root string) error {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	root = abs
 	bin := filepath.Join(root, "dist", "monitor")
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("先在仓库根目录执行 make build")
