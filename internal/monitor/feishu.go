@@ -103,7 +103,7 @@ var (
 func cardPayload(c card, keys []string) map[string]any {
 	button := c.Button
 	if button == "" {
-		button = "查看当前动态"
+		button = "查看动态"
 	}
 	kind := "default"
 	if c.Primary {
@@ -113,13 +113,17 @@ func cardPayload(c card, keys []string) map[string]any {
 		map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Body}},
 	}
 	for _, key := range keys {
-		elements = append(elements, map[string]any{
+		img := map[string]any{
 			"tag":     "img",
 			"img_key": key,
 			"alt":     map[string]string{"tag": "plain_text", "content": "配图"},
 			"mode":    "fit_horizontal",
 			"preview": true,
-		})
+		}
+		if c.CompactImages {
+			img["compact_width"] = true
+		}
+		elements = append(elements, img)
 	}
 	if strings.TrimSpace(c.Footer) != "" {
 		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Footer}})

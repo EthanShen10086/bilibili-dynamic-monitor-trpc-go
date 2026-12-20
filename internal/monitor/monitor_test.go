@@ -105,7 +105,7 @@ func TestEditCardMatchesObservedPost(t *testing.T) {
 	if !strings.Contains(got.Body, "<font color='red'>导致嫁不出去") {
 		t.Fatalf("missing deletion: %s", got.Body)
 	}
-	if !strings.Contains(got.Footer, "2026-12-10 12:17") || got.Button != "查看当前动态" || len(got.Images) != 1 {
+	if !strings.Contains(got.Footer, "2026-12-10 12:17") || got.Button != "查看动态" || len(got.Images) != 1 || !got.CompactImages {
 		t.Fatalf("time/button/images: %+v", got)
 	}
 }
@@ -143,7 +143,7 @@ func TestExtractsThreeImagesFromOpus(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	card := buildCard("呆咪", true, got, post{})
-	if card.Template != "green" || card.Title != "📢 呆咪 发布了新动态" || card.Button != "查看当前动态" || len(card.Images) != 3 {
+	if card.Template != "green" || card.Title != "📢 呆咪 发布了新动态" || card.Button != "查看动态" || len(card.Images) != 3 || !card.CompactImages {
 		t.Fatalf("%+v", card)
 	}
 	if !strings.Contains(card.Body, "**事件驱动毁灭之年**") || !strings.Contains(card.Footer, "🕐 ") {
@@ -271,7 +271,7 @@ func TestPinnedComment(t *testing.T) {
 	if err := app.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(send.cards) != 1 || !strings.Contains(send.cards[0].Title, "新置顶评论") || !strings.Contains(send.cards[0].Body, "lota") || send.cards[0].Button != "查看当前动态" || send.cards[0].Link == "" {
+	if len(send.cards) != 1 || !strings.Contains(send.cards[0].Title, "新置顶评论") || !strings.Contains(send.cards[0].Body, "lota") || send.cards[0].Button != "查看动态" || send.cards[0].Link == "" {
 		t.Fatalf("%+v", send.cards)
 	}
 	if err := app.Poll(context.Background()); err != nil {
@@ -340,7 +340,7 @@ func TestCardPayloadEmbedsPreviewImages(t *testing.T) {
 		m := el.(map[string]any)
 		if m["tag"] == "img" {
 			imgs++
-			if m["preview"] != true || m["img_key"] == "" {
+			if m["preview"] != true || m["img_key"] == "" || m["compact_width"] != true || m["mode"] != "fit_horizontal" {
 				t.Fatalf("img %+v", m)
 			}
 		}
@@ -350,7 +350,7 @@ func TestCardPayloadEmbedsPreviewImages(t *testing.T) {
 	}
 	action := elements[len(elements)-1].(map[string]any)
 	btn := action["actions"].([]any)[0].(map[string]any)
-	if btn["url"] != "https://www.bilibili.com/opus/1283000000000000001" || btn["text"].(map[string]any)["content"] != "查看当前动态" {
+	if btn["url"] != "https://www.bilibili.com/opus/1283000000000000001" || btn["text"].(map[string]any)["content"] != "查看动态" || btn["type"] != "default" {
 		t.Fatalf("button %+v", btn)
 	}
 }
@@ -462,6 +462,13 @@ func TestFourCardPayloadsMatchOldBot(t *testing.T) {
 				if m["preview"] != true {
 					t.Fatalf("preview %+v", m)
 				}
+				compact := template != "blue"
+				if compact && m["compact_width"] != true {
+					t.Fatalf("dynamic image should stay compact %+v", m)
+				}
+				if !compact && m["compact_width"] == true {
+					t.Fatalf("video cover should stay wide %+v", m)
+				}
 			}
 			if m["tag"] == "div" && i > 0 {
 				footerAt = i
@@ -490,9 +497,9 @@ func TestFourCardPayloadsMatchOldBot(t *testing.T) {
 			}
 		}
 	}
-	assertCard(payloads[0], "green", "📢 呆咪 发布了新动态", "查看当前动态", "https://www.bilibili.com/opus/1", true, "🕐 ", "事件驱动毁灭之年")
-	assertCard(payloads[1], "yellow", "✏️ 呆咪 编辑了动态", "查看当前动态", "https://www.bilibili.com/opus/1", true, "<font color='green'>", "<font color='red'>")
-	assertCard(payloads[2], "orange", "📌 呆咪 的动态有新置顶评论", "查看当前动态", "https://www.bilibili.com/opus/1", false, "lota", "👍 10", "💬 12", "🕐 ")
+	assertCard(payloads[0], "green", "📢 呆咪 发布了新动态", "查看动态", "https://www.bilibili.com/opus/1", true, "🕐 ", "事件驱动毁灭之年")
+	assertCard(payloads[1], "yellow", "✏️ 呆咪 编辑了动态", "查看动态", "https://www.bilibili.com/opus/1", true, "<font color='green'>", "<font color='red'>")
+	assertCard(payloads[2], "orange", "📌 呆咪 的动态有新置顶评论", "查看动态", "https://www.bilibili.com/opus/1", false, "lota", "👍 10", "💬 12", "🕐 ")
 	assertCard(payloads[3], "blue", "📢 呆咪 发布了新视频", "点击观看", "https://www.bilibili.com/video/BV1xx", true, "简介", "发布时间：", "视频时长：30:21")
 }
 

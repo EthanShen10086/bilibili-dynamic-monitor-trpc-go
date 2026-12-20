@@ -60,9 +60,10 @@ type card struct {
 	Body     string
 	Link     string
 	Images   []string
-	Footer   string
-	Button   string
-	Primary  bool
+	Footer        string
+	Button        string
+	Primary       bool
+	CompactImages bool
 }
 
 func splitLead(text string) (lead, rest string) {
@@ -87,7 +88,7 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if current.Video && fresh {
 		return buildVideoCard(name, current)
 	}
-	c := card{Link: current.Link(), Button: "查看当前动态", Images: uniqueImages(current.Images)}
+	c := card{Link: current.Link(), Button: "查看动态", Images: uniqueImages(current.Images), CompactImages: true}
 	if fresh {
 		c.Template = "green"
 		c.Title = "📢 " + name + " 发布了新动态"
@@ -97,7 +98,6 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 		} else {
 			c.Body = escapeLark(current.Text)
 		}
-		c.Primary = true
 	} else {
 		c.Template = "yellow"
 		c.Title = "✏️ " + name + " 编辑了动态"
@@ -120,10 +120,6 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	}
 	if strings.Contains(current.PubLabel, "编辑") && fresh {
 		c.Footer += "（看到时已经编辑过）"
-	}
-	if !fresh {
-		c.Button = "查看当前动态"
-		c.Primary = true
 	}
 	return c
 }
@@ -203,7 +199,7 @@ func buildPinCard(displayName string, current post) card {
 		Title:    "📌 " + name + " 的动态有新置顶评论",
 		Body:     body,
 		Link:     current.Link(),
-		Button:   "查看当前动态",
+		Button:   "查看动态",
 		Primary:  true,
 	}
 }
