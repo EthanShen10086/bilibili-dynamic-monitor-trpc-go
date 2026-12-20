@@ -291,12 +291,13 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 								Items []picRef `json:"items"`
 							} `json:"draw"`
 							Archive struct {
-								Title    string       `json:"title"`
-								Desc     string       `json:"desc"`
-								Cover    string       `json:"cover"`
-								Duration flexDuration `json:"duration"`
-								JumpURL  string       `json:"jump_url"`
-								Bvid     string       `json:"bvid"`
+								Title        string       `json:"title"`
+								Desc         string       `json:"desc"`
+								Cover        string       `json:"cover"`
+								Duration     flexDuration `json:"duration"`
+								DurationText string       `json:"duration_text"`
+								JumpURL      string       `json:"jump_url"`
+								Bvid         string       `json:"bvid"`
 							} `json:"archive"`
 							Article struct {
 								Title   string   `json:"title"`
@@ -339,6 +340,9 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		}
 		if body == "" {
 			body = strings.TrimSpace(archive.Desc)
+			if body == "-" {
+				body = ""
+			}
 		}
 		if body == "" {
 			body = strings.TrimSpace(article.Desc)
@@ -392,7 +396,7 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 			Text:        bodyText,
 			Images:      images,
 			Video:       video,
-			Duration:    int(archive.Duration),
+			Duration:    archiveSeconds(archive.Duration, archive.DurationText),
 			Pinned:      item.Modules.Tag.Text == "置顶",
 			Jump:        jump,
 			CommentType: item.Basic.CommentType,
@@ -460,6 +464,21 @@ type picRef struct {
 	URL    string `json:"url"`
 	Src    string `json:"src"`
 	ImgSrc string `json:"img_src"`
+}
+
+func archiveSeconds(duration flexDuration, text string) int {
+	if duration > 0 {
+		return int(duration)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0
+	}
+	var parsed flexDuration
+	if err := parsed.UnmarshalJSON([]byte(`"` + text + `"`)); err != nil {
+		return 0
+	}
+	return int(parsed)
 }
 
 type flexDuration int

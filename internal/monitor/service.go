@@ -251,12 +251,12 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 			filled = true
 		}
 		if item.Video {
-			known.Video = true
+			if !known.Video {
+				known.Video = true
+				filled = true
+			}
 			if known.Duration == 0 && item.Duration > 0 {
 				known.Duration = item.Duration
-			}
-			if len(known.Images) == 0 && len(item.Images) > 0 {
-				known.Images = item.Images
 				filled = true
 			}
 		}
@@ -268,8 +268,8 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 			known.Jump = item.Jump
 			filled = true
 		}
-		if len(known.Images) == 0 && len(item.Images) > 0 {
-			known.Images = item.Images
+		if merged := mergeImages(known.Images, item.Images); len(merged) != len(known.Images) {
+			known.Images = merged
 			filled = true
 		}
 		if filled {

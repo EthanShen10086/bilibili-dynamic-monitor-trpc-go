@@ -55,6 +55,15 @@ func TestSpaceFeedKeepsPinnedPost(t *testing.T) {
 	if err != nil || fixed[0].Link() != "https://www.bilibili.com/video/BV1yy" || fixed[0].Duration != 1821 {
 		t.Fatalf("%v %+v", err, fixed)
 	}
+	textOnly := []byte(`{"data":{"items":[{"id_str":"11","type":"DYNAMIC_TYPE_AV","modules":{"module_author":{"pub_ts":1797328440},"module_dynamic":{"major":{"type":"MAJOR_TYPE_ARCHIVE","archive":{"title":"一条视频","desc":"-","cover":"http://i1.hdslb.com/bfs/archive/cover.jpg","duration_text":"05:14","bvid":"BV1zz","jump_url":"//www.bilibili.com/video/BV1zz/"}}}}}]}}`)
+	fromText, err := parseSpaceFeed(textOnly)
+	if err != nil || !fromText[0].Video || fromText[0].Duration != 314 || fromText[0].Images[0] != "https://i1.hdslb.com/bfs/archive/cover.jpg" {
+		t.Fatalf("%v %+v", err, fromText)
+	}
+	shownText := buildCard("呆咪", true, fromText[0], post{})
+	if !strings.Contains(shownText.Footer, "视频时长：5:14") || strings.Contains(shownText.Body, "\n\n-") || shownText.Link != "https://www.bilibili.com/video/BV1zz/" {
+		t.Fatalf("%+v", shownText)
+	}
 }
 
 func TestAgedPinnedPostIsNotAnnouncedAsNew(t *testing.T) {
@@ -501,6 +510,107 @@ func TestFourCardPayloadsMatchOldBot(t *testing.T) {
 	assertCard(payloads[1], "yellow", "✏️ 呆咪 编辑了动态", "查看动态", "https://www.bilibili.com/opus/1", true, "<font color='green'>", "<font color='red'>")
 	assertCard(payloads[2], "orange", "📌 呆咪 的动态有新置顶评论", "查看动态", "https://www.bilibili.com/opus/1", false, "lota", "👍 10", "💬 12", "🕐 ")
 	assertCard(payloads[3], "blue", "📢 呆咪 发布了新视频", "点击观看", "https://www.bilibili.com/video/BV1xx", true, "简介", "发布时间：", "视频时长：30:21")
+}
+
+func TestKnownVideoRecoversDurationAndImagesWithoutResend(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetMeta("bootstrapped", "1"); err != nil {
+		t.Fatal(err)
+	}
+	stored := post{ID: "9", Author: "史诗级韭菜", Summary: "一条视频", Text: "一条视频\n\n简介", PubTS: 1797328440, Jump: "https://www.bilibili.com/video/BV1xx", Video: true, Ready: true, Images: []string{"https://i0.hdslb.com/bfs/archive/cover.jpg"}}
+	hash := fingerprint(stored)
+	if err := st.Save(row{post: stored, Hash: hash, NotifiedHash: hash, Delivered: true, DetailAt: time.Unix(1797328440, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	listed := stored
+	listed.Duration = 314
+	listed.Images = []string{"https://i0.hdslb.com/bfs/archive/cover.jpg"}
+	src := &memSource{items: []post{listed}, details: map[string]post{"9": listed}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshEvery: time.Hour, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+		Store:  st, Source: src, Send: send, Now: func() time.Time { return time.Unix(1797800000, 0) },
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 0 {
+		t.Fatalf("resent %+v", send.cards)
+	}
+	got, ok, err := st.Get("9")
+	if err != nil || !ok || got.Duration != 314 || len(got.Images) != 1 || !got.Video {
+		t.Fatalf("video fields not recovered: %v %+v", err, got)
+	}
+}
+
+func TestKnownPostMergesMissingImagesWithoutResend(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetMeta("bootstrapped", "1"); err != nil {
+		t.Fatal(err)
+	}
+	stored := post{ID: "3", Author: "史诗级韭菜", Summary: "事件驱动毁灭之年", Text: "事件驱动毁灭之年\n\n正文", PubTS: 1797732000, Jump: "https://www.bilibili.com/opus/3", Images: []string{"https://i0.hdslb.com/bfs/new_dyn/a.jpg"}}
+	hash := fingerprint(stored)
+	if err := st.Save(row{post: stored, Hash: hash, NotifiedHash: hash, Delivered: true, DetailAt: time.Unix(1797732000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	listed := stored
+	listed.Images = []string{"https://i0.hdslb.com/bfs/new_dyn/a.jpg", "https://i0.hdslb.com/bfs/new_dyn/b.jpg", "https://i0.hdslb.com/bfs/new_dyn/c.jpg"}
+	src := &memSource{items: []post{listed}, details: map[string]post{"3": listed}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshEvery: time.Hour, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+		Store:  st, Source: src, Send: send, Now: func() time.Time { return time.Unix(1797800000, 0) },
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 0 {
+		t.Fatalf("resent %+v", send.cards)
+	}
+	got, ok, err := st.Get("3")
+	if err != nil || !ok || len(got.Images) != 3 {
+		t.Fatalf("images not merged: %v %+v", err, got)
+	}
+}
+
+func TestUndeliveredVideoSendsRecoveredDuration(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetMeta("bootstrapped", "1"); err != nil {
+		t.Fatal(err)
+	}
+	stored := post{ID: "9", Author: "史诗级韭菜", Summary: "一条视频", Text: "一条视频\n\n简介", PubTS: 1797732000, Jump: "https://www.bilibili.com/video/BV1xx", Video: true, Ready: true, Images: []string{"https://i0.hdslb.com/bfs/archive/cover.jpg"}}
+	if err := st.Save(row{post: stored, Hash: fingerprint(stored), DetailAt: time.Unix(1797732000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	listed := stored
+	listed.Duration = 314
+	src := &memSource{items: []post{listed}, details: map[string]post{"9": listed}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshEvery: time.Hour, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+		Store:  st, Source: src, Send: send, Now: func() time.Time { return time.Unix(1797735600, 0) },
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 1 || send.cards[0].Button != "点击观看" || !strings.Contains(send.cards[0].Footer, "视频时长：5:14") {
+		t.Fatalf("%+v", send.cards)
+	}
 }
 
 func TestKnownPostRecoversImagesWithoutResend(t *testing.T) {
