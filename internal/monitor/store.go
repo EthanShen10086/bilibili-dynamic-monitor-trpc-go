@@ -261,6 +261,11 @@ func contentChanged(current, previous post) bool {
 	return fingerprint(current) != fingerprint(previous)
 }
 
+// listSummaryUnchanged is true when the dynamic was already notified and the feed summary line is stable.
+func listSummaryUnchanged(ok bool, known row, item post) bool {
+	return ok && known.NotifiedHash != "" && item.Summary != "" && item.Summary == known.Summary
+}
+
 func (s *store) Get(id string) (row, bool, error) {
 	var r row
 	var images string

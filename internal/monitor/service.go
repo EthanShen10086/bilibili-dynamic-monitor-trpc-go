@@ -336,7 +336,7 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		}
 	}
 	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
-	unchanged := ok && known.NotifiedHash != "" && !contentChanged(known.post, item) && item.Summary != "" && item.Summary == known.Summary
+	unchanged := listSummaryUnchanged(ok, known, item)
 	pinDue := index < a.Config.PinCheckCount && known.CommentID != "" && a.now().Sub(known.PinChecked) >= a.Config.DetailRefreshEvery
 	if unchanged && !refresh && !pinDue {
 		return known.post, nil

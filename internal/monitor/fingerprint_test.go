@@ -25,6 +25,18 @@ func TestFingerprintUsesAbsolutePubLabelWithoutTimestamp(t *testing.T) {
 	}
 }
 
+func TestListSummaryUnchangedIgnoresListBodyMismatch(t *testing.T) {
+	known := row{post: post{Summary: "标题", Text: "标题\n\n详情正文"}, NotifiedHash: "x", Hash: "x"}
+	item := post{Summary: "标题", Text: "标题"}
+	if !listSummaryUnchanged(true, known, item) {
+		t.Fatal("summary stable should be unchanged")
+	}
+	known.NotifiedHash = ""
+	if listSummaryUnchanged(true, known, item) {
+		t.Fatal("needs notified hash")
+	}
+}
+
 func TestContentChangedDetectsBodyAndImages(t *testing.T) {
 	base := post{
 		Text:   "标题\n\n正文",
