@@ -16,6 +16,33 @@ import (
 	"time"
 )
 
+func TestReadStatusTextShowsPIDAndVideoDuration(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "var"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := Status{
+		UpdatedAt:    time.Now(),
+		CardName:     "呆咪",
+		Running:      true,
+		PID:          9999,
+		LastVideo:    true,
+		LastDuration: "5:14",
+		LastText:     "一条视频",
+	}
+	b, _ := json.Marshal(st)
+	if err := os.WriteFile(filepath.Join(dir, "var", "status.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	text, err := ReadStatusText(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "运行中：是") || !strings.Contains(text, "进程 PID：9999") || !strings.Contains(text, "视频时长 5:14") {
+		t.Fatalf("%s", text)
+	}
+}
+
 func TestSpaceFeedKeepsPinnedPost(t *testing.T) {
 	body := []byte(`{"data":{"items":[
 	  {"id_str":"1186979912379006998","modules":{"module_tag":{"text":"置顶"},"module_dynamic":{"major":{"opus":{"title":"最终的投资","jump_url":"//www.bilibili.com/opus/1186979912379006998"}}}}},

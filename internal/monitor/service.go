@@ -29,7 +29,11 @@ type Status struct {
 	ImageUpload bool      `json:"image_upload_configured"`
 	Interval    int       `json:"interval_seconds"`
 	WaitSeconds int       `json:"wait_seconds"`
-	NextPollAt  time.Time `json:"next_poll_at"`
+	NextPollAt    time.Time `json:"next_poll_at"`
+	PID           int       `json:"pid"`
+	Running       bool      `json:"running"`
+	LastVideo     bool      `json:"last_video"`
+	LastDuration  string    `json:"last_duration,omitempty"`
 }
 
 type app struct {
@@ -90,6 +94,8 @@ func prepare(root string) (*app, error) {
 		ImageUpload: cfg.AppID != "" && cfg.AppSecret != "",
 		Interval:    int(cfg.Interval / time.Second),
 		WaitSeconds: int(cfg.Interval / time.Second),
+		PID:         os.Getpid(),
+		Running:     true,
 	}
 	if n, err := st.Pending(); err == nil {
 		a.state.Pending = n
@@ -150,6 +156,11 @@ func (a *app) Poll(ctx context.Context) error {
 		return err
 	}
 	items, listErr := a.Source.List(ctx, a.Config.Mid)
+	if listErr != nil {
+		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(listErr)})
+	} else {
+		Event(a.Config.Root, "list_ok", map[string]any{"count": len(items)})
+	}
 	boot, err := a.Store.Meta("bootstrapped")
 	if err != nil {
 		return err
@@ -215,6 +226,11 @@ func (a *app) Poll(ctx context.Context) error {
 		a.state.LastText = newest.Summary
 		a.state.Pinned = pinned
 		a.state.LastListOK = a.now()
+		a.state.LastVideo = newest.Video
+		a.state.LastDuration = ""
+		if newest.Video {
+			a.state.LastDuration = videoDurationLabel(newest)
+		}
 		if a.state.LastText == "" {
 			a.state.LastText = newest.Text
 		}
@@ -243,7 +259,7 @@ func (a *app) releaseRecent(context.Context) error {
 		return err
 	}
 	for _, item := range pending {
-		if err := a.Store.Enqueue("new", item, post{}); err != nil {
+		if err := a.enqueue("new", item, post{}); err != nil {
 			return err
 		}
 	}
@@ -271,6 +287,10 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 			}
 			if known.Duration == 0 && item.Duration > 0 {
 				known.Duration = item.Duration
+				filled = true
+			}
+			if known.DurationText == "" && strings.TrimSpace(item.DurationText) != "" {
+				known.DurationText = strings.TrimSpace(item.DurationText)
 				filled = true
 			}
 		}
@@ -399,11 +419,11 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 		if err := a.Store.Save(saved); err != nil {
 			return post{}, err
 		}
-		if err := a.Store.Enqueue("new", current, post{}); err != nil {
+		if err := a.enqueue("new", current, post{}); err != nil {
 			return post{}, err
 		}
 		if current.PinRPID != "" {
-			return current, a.Store.Enqueue("pin", current, post{})
+			return current, a.enqueue("pin", current, post{})
 		}
 		return current, nil
 	}
@@ -423,12 +443,12 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 		if known.NotifiedHash == "" {
 			kind = "new"
 		}
-		if err := a.Store.Enqueue(kind, current, known.post); err != nil {
+		if err := a.enqueue(kind, current, known.post); err != nil {
 			return post{}, err
 		}
 	}
 	if pinChanged && !first {
-		if err := a.Store.Enqueue("pin", current, post{}); err != nil {
+		if err := a.enqueue("pin", current, post{}); err != nil {
 			return post{}, err
 		}
 	}
@@ -454,12 +474,26 @@ func (a *app) flush(ctx context.Context) error {
 			note = buildCard(a.Config.Name(j.Current.Author), j.Kind == "new", j.Current, j.Previous)
 		}
 		if err := a.Send.Send(ctx, note); err != nil {
+			Event(a.Config.Root, "send_failed", map[string]any{
+				"opus_id": j.Current.ID,
+				"kind":    j.Kind,
+				"reason":  safeLogReason(err),
+			})
 			return err
 		}
+		Event(a.Config.Root, "send_ok", map[string]any{"opus_id": j.Current.ID, "kind": j.Kind})
 		if err := a.Store.Ack(j.Current.ID, j.Kind, fingerprint(j.Current), j.Current.PinRPID); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (a *app) enqueue(kind string, current, previous post) error {
+	if err := a.Store.Enqueue(kind, current, previous); err != nil {
+		return err
+	}
+	Event(a.Config.Root, "card_queued", map[string]any{"opus_id": current.ID, "kind": kind})
 	return nil
 }
 
@@ -535,6 +569,15 @@ func (r *Runner) Close() error { return r.Store.Close() }
 func (r *Runner) Loop(ctx context.Context) error { return r.app.Loop(ctx) }
 
 func (r *Runner) Snapshot() Status { return r.snapshot() }
+
+// MarkStopped clears the running flag in persisted status when the worker exits.
+func (r *Runner) MarkStopped() {
+	r.mu.Lock()
+	r.state.Running = false
+	r.state.PID = 0
+	r.persistLocked()
+	r.mu.Unlock()
+}
 
 func (s Status) Live(now time.Time) bool {
 	return !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < s.liveWindow()

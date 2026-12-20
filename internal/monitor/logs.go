@@ -68,7 +68,7 @@ func RotateLog(path string, limit int64, keep int) error {
 // WatchLogs rotates launchd log files while the sender is running.
 func WatchLogs(ctx context.Context, root string) {
 	rotate := func() {
-		for _, name := range []string{"monitor.log", "monitor.err.log"} {
+		for _, name := range []string{"monitor.log", "monitor.err.log", "events.log"} {
 			_ = RotateLog(filepath.Join(root, "var", name), logLimit, logKeep)
 		}
 	}
