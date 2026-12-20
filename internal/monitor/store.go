@@ -8,10 +8,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+var relativePubLabel = regexp.MustCompile(`^(刚刚|昨天|前天|\d+\s*(秒|分钟|小时|天)前)$`)
 
 type row struct {
 	post
@@ -229,10 +234,31 @@ func (s *store) Ack(id, kind, hash, pin string) error {
 	return tx.Commit()
 }
 
+func isRelativePubLabel(label string) bool {
+	label = strings.TrimSpace(label)
+	return label != "" && relativePubLabel.MatchString(label)
+}
+
+func fingerprintTimePart(p post) string {
+	if p.PubTS > 0 {
+		return strconv.FormatInt(p.PubTS, 10)
+	}
+	label := strings.TrimSpace(p.PubLabel)
+	if label == "" || isRelativePubLabel(label) {
+		return ""
+	}
+	return label
+}
+
+// fingerprint hashes stable content: body text, images, and absolute publish time (not relative PubLabel).
 func fingerprint(p post) string {
 	images, _ := json.Marshal(p.Images)
-	sum := sha256.Sum256([]byte(p.Text + "\n" + string(images) + "\n" + p.PubLabel))
+	sum := sha256.Sum256([]byte(p.Text + "\n" + string(images) + "\n" + fingerprintTimePart(p)))
 	return hex.EncodeToString(sum[:])
+}
+
+func contentChanged(current, previous post) bool {
+	return fingerprint(current) != fingerprint(previous)
 }
 
 func (s *store) Get(id string) (row, bool, error) {

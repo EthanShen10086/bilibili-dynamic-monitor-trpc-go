@@ -279,21 +279,28 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	}
 	if ok {
 		filled := false
+		syncNotifiedHash := false
 		if known.PubTS == 0 && item.PubTS > 0 {
 			known.PubTS = item.PubTS
 			if strings.TrimSpace(item.PubLabel) != "" {
 				known.PubLabel = item.PubLabel
 			}
 			filled = true
+			syncNotifiedHash = true
+		} else if known.PubTS > 0 && strings.TrimSpace(item.PubLabel) != "" && item.PubLabel != known.PubLabel {
+			known.PubLabel = item.PubLabel
+			filled = true
 		}
 		if item.Video {
 			if !known.Video {
 				known.Video = true
 				filled = true
+				syncNotifiedHash = true
 			}
 			if known.Duration == 0 && item.Duration > 0 {
 				known.Duration = item.Duration
 				filled = true
+				syncNotifiedHash = true
 			}
 			if known.DurationText == "" && strings.TrimSpace(item.DurationText) != "" {
 				known.DurationText = strings.TrimSpace(item.DurationText)
@@ -303,19 +310,25 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		if known.Jump == "" && item.Jump != "" {
 			known.Jump = item.Jump
 			filled = true
+			syncNotifiedHash = true
 		}
 		if item.Video && item.Jump != "" && known.Jump != item.Jump && strings.Contains(item.Jump, "/video/") {
 			known.Jump = item.Jump
 			filled = true
+			syncNotifiedHash = true
 		}
 		if merged := mergeImages(known.Images, item.Images); len(merged) != len(known.Images) {
 			known.Images = merged
 			filled = true
+			syncNotifiedHash = true
 		}
 		if filled {
-			known.Hash = fingerprint(known.post)
-			if known.NotifiedHash != "" {
-				known.NotifiedHash = known.Hash
+			newHash := fingerprint(known.post)
+			if newHash != known.Hash {
+				known.Hash = newHash
+				if syncNotifiedHash && known.NotifiedHash != "" {
+					known.NotifiedHash = newHash
+				}
 			}
 			if err := a.Store.Save(known); err != nil {
 				return post{}, err
@@ -323,7 +336,7 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		}
 	}
 	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
-	unchanged := ok && known.Hash == known.NotifiedHash && item.Summary != "" && item.Summary == known.Summary
+	unchanged := ok && known.NotifiedHash != "" && !contentChanged(known.post, item) && item.Summary != "" && item.Summary == known.Summary
 	pinDue := index < a.Config.PinCheckCount && known.CommentID != "" && a.now().Sub(known.PinChecked) >= a.Config.DetailRefreshEvery
 	if unchanged && !refresh && !pinDue {
 		return known.post, nil
@@ -355,6 +368,12 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		}
 	}
 	current.Pinned = item.Pinned
+	if item.PubTS > 0 {
+		current.PubTS = item.PubTS
+	}
+	if strings.TrimSpace(item.PubLabel) != "" {
+		current.PubLabel = item.PubLabel
+	}
 	if item.Jump != "" {
 		current.Jump = item.Jump
 	}
@@ -436,7 +455,7 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 	saved.NotifiedHash = known.NotifiedHash
 	saved.PinNotified = known.PinNotified
 	saved.Delivered = known.Delivered
-	textChanged := hash != known.Hash
+	textChanged := contentChanged(current, known.post)
 	pinChanged := current.PinRPID != "" && current.PinRPID != known.PinNotified
 	if !textChanged && !pinChanged {
 		return current, a.Store.Save(saved)
