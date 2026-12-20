@@ -31,6 +31,7 @@ type feishu struct {
 	Secret    string
 	AppID     string
 	AppSecret string
+	API       string
 	HTTP      *http.Client
 }
 
@@ -42,51 +43,7 @@ func (f feishu) Send(ctx context.Context, c card) error {
 	if err != nil {
 		return err
 	}
-	button := c.Button
-	if button == "" {
-		button = "查看动态"
-	}
-	kind := "default"
-	if c.Primary {
-		kind = "primary"
-	}
-	elements := []any{
-		map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Body}},
-	}
-	for _, key := range keys {
-		elements = append(elements, map[string]any{
-			"tag":     "img",
-			"img_key": key,
-			"alt":     map[string]string{"tag": "plain_text", "content": "配图"},
-			"mode":    "fit_horizontal",
-			"preview": true,
-		})
-	}
-	if strings.TrimSpace(c.Footer) != "" {
-		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Footer}})
-	}
-	elements = append(elements,
-		map[string]any{"tag": "hr"},
-		map[string]any{"tag": "action", "actions": []any{
-			map[string]any{
-				"tag":  "button",
-				"type": kind,
-				"text": map[string]string{"tag": "plain_text", "content": button},
-				"url":  c.Link,
-			},
-		}},
-	)
-	payload := map[string]any{
-		"msg_type": "interactive",
-		"card": map[string]any{
-			"config": map[string]any{"wide_screen_mode": true},
-			"header": map[string]any{
-				"template": c.Template,
-				"title":    map[string]string{"tag": "plain_text", "content": c.Title},
-			},
-			"elements": elements,
-		},
-	}
+	payload := cardPayload(c, keys)
 	if f.Secret != "" {
 		stamp := strconv.FormatInt(time.Now().Unix(), 10)
 		payload["timestamp"] = stamp
@@ -140,8 +97,61 @@ var (
 	feishuImages     sync.Map
 )
 
+func cardPayload(c card, keys []string) map[string]any {
+	button := c.Button
+	if button == "" {
+		button = "查看当前动态"
+	}
+	kind := "default"
+	if c.Primary {
+		kind = "primary"
+	}
+	elements := []any{
+		map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Body}},
+	}
+	for _, key := range keys {
+		elements = append(elements, map[string]any{
+			"tag":     "img",
+			"img_key": key,
+			"alt":     map[string]string{"tag": "plain_text", "content": "配图"},
+			"mode":    "fit_horizontal",
+			"preview": true,
+		})
+	}
+	if strings.TrimSpace(c.Footer) != "" {
+		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Footer}})
+	}
+	elements = append(elements,
+		map[string]any{"tag": "hr"},
+		map[string]any{"tag": "action", "actions": []any{
+			map[string]any{
+				"tag":  "button",
+				"type": kind,
+				"text": map[string]string{"tag": "plain_text", "content": button},
+				"url":  c.Link,
+			},
+		}},
+	)
+	return map[string]any{
+		"msg_type": "interactive",
+		"card": map[string]any{
+			"config": map[string]any{"wide_screen_mode": true},
+			"header": map[string]any{
+				"template": c.Template,
+				"title":    map[string]string{"tag": "plain_text", "content": c.Title},
+			},
+			"elements": elements,
+		},
+	}
+}
+
 func (f feishu) imageKeys(ctx context.Context, urls []string) ([]string, error) {
-	if len(urls) == 0 || f.AppID == "" || f.AppSecret == "" {
+	urls = uniqueImages(urls)
+	if len(urls) == 0 {
+		return nil, nil
+	}
+	if f.AppID == "" || f.AppSecret == "" {
+		// 自定义机器人不能直接引用外链图。没有应用凭证时先发文字卡片，配图要等上传通路接通。
 		return nil, nil
 	}
 	if len(urls) > 9 {
@@ -153,9 +163,6 @@ func (f feishu) imageKeys(ctx context.Context, urls []string) ([]string, error) 
 	}
 	keys := make([]string, 0, len(urls))
 	for _, raw := range urls {
-		if raw == "" {
-			continue
-		}
 		if cached, ok := feishuImages.Load(raw); ok {
 			keys = append(keys, cached.(string))
 			continue
@@ -167,6 +174,9 @@ func (f feishu) imageKeys(ctx context.Context, urls []string) ([]string, error) 
 		feishuImages.Store(raw, key)
 		keys = append(keys, key)
 	}
+	if len(keys) != len(urls) {
+		return nil, fmt.Errorf("配图没有全部上传")
+	}
 	return keys, nil
 }
 
@@ -177,7 +187,7 @@ func (f feishu) tenantToken(ctx context.Context) (string, error) {
 		return feishuToken, nil
 	}
 	body, _ := json.Marshal(map[string]string{"app_id": f.AppID, "app_secret": f.AppSecret})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.apiBase()+"/open-apis/auth/v3/tenant_access_token/internal", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -212,19 +222,23 @@ func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (string, 
 		return "", err
 	}
 	req.Header.Set("Referer", "https://www.bilibili.com/")
-	req.Header.Set("User-Agent", "Mozilla/5.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "image/jpeg,image/png,image/webp,image/*;q=0.8")
 	resp, err := f.client().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("配图下载失败")
 	}
 	defer resp.Body.Close()
-	img, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	img, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20+1))
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(img) == 0 {
 		return "", fmt.Errorf("配图下载失败")
 	}
+	if len(img) > 10<<20 {
+		return "", fmt.Errorf("配图超过飞书 10MB 限制")
+	}
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	part, err := w.CreateFormFile("image", "cover.jpg")
+	part, err := w.CreateFormFile("image", imageFilename(img, resp.Header.Get("Content-Type")))
 	if err != nil {
 		return "", err
 	}
@@ -237,7 +251,7 @@ func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (string, 
 	if err := w.Close(); err != nil {
 		return "", err
 	}
-	up, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://open.feishu.cn/open-apis/im/v1/images", &buf)
+	up, err := http.NewRequestWithContext(ctx, http.MethodPost, f.apiBase()+"/open-apis/im/v1/images", &buf)
 	if err != nil {
 		return "", err
 	}
@@ -259,6 +273,36 @@ func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (string, 
 		return "", fmt.Errorf("配图上传失败")
 	}
 	return out.Data.ImageKey, nil
+}
+
+func (f feishu) apiBase() string {
+	if strings.TrimSpace(f.API) != "" {
+		return strings.TrimRight(f.API, "/")
+	}
+	return "https://open.feishu.cn"
+}
+
+func imageFilename(img []byte, contentType string) string {
+	switch {
+	case len(img) >= 3 && img[0] == 0xff && img[1] == 0xd8 && img[2] == 0xff:
+		return "cover.jpg"
+	case len(img) >= 8 && string(img[:8]) == "\x89PNG\r\n\x1a\n":
+		return "cover.png"
+	case len(img) >= 6 && (string(img[:6]) == "GIF87a" || string(img[:6]) == "GIF89a"):
+		return "cover.gif"
+	case len(img) >= 12 && string(img[:4]) == "RIFF" && string(img[8:12]) == "WEBP":
+		return "cover.webp"
+	}
+	switch {
+	case strings.Contains(contentType, "png"):
+		return "cover.png"
+	case strings.Contains(contentType, "gif"):
+		return "cover.gif"
+	case strings.Contains(contentType, "webp"):
+		return "cover.webp"
+	default:
+		return "cover.jpg"
+	}
 }
 
 func (f feishu) client() *http.Client {

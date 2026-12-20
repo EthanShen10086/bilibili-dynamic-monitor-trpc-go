@@ -2,10 +2,13 @@ package monitor
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +102,47 @@ func TestEditCardMatchesObservedPost(t *testing.T) {
 	}
 	if !strings.Contains(got.Footer, "2026-12-10 12:17") {
 		t.Fatalf("time: %s", got.Body)
+	}
+}
+
+func TestExtractsThreeImagesFromOpus(t *testing.T) {
+	feed := []byte(`{"data":{"items":[{"id_str":"1283000000000000001","modules":{"module_author":{"name":"史诗级韭菜","pub_time":"2026年12月20日 10:00","pub_ts":1797732000},"module_dynamic":{"major":{"opus":{"title":"事件驱动毁灭之年","jump_url":"//www.bilibili.com/opus/1283000000000000001","summary":{"text":"三张配图都要出现在卡片里"},"pics":[{"url":"http://i0.hdslb.com/bfs/new_dyn/a.jpg@672w.webp"},{"src":"//i0.hdslb.com/bfs/new_dyn/b.png"},{"url":"https://i0.hdslb.com/bfs/new_dyn/c.jpg"}]}}}}}]}}`)
+	posts, err := parseSpaceFeed(feed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 || len(posts[0].Images) != 3 {
+		t.Fatalf("feed images %+v", posts)
+	}
+	if posts[0].Images[0] != "https://i0.hdslb.com/bfs/new_dyn/a.jpg" || posts[0].Images[1] != "https://i0.hdslb.com/bfs/new_dyn/b.png" {
+		t.Fatalf("normalized %+v", posts[0].Images)
+	}
+	if posts[0].Link() != "https://www.bilibili.com/opus/1283000000000000001" {
+		t.Fatal(posts[0].Link())
+	}
+	detail := []byte(`{"data":{"item":{"id_str":"1283000000000000001","basic":{"jump_url":"https://www.bilibili.com/opus/1283000000000000001"},"modules":[
+	  {"module_top":{"display":{"album":{"pics":[{"url":"https://i0.hdslb.com/bfs/new_dyn/a.jpg"}]}}}},
+	  {"module_title":{"text":"事件驱动毁灭之年"}},
+	  {"module_author":{"name":"史诗级韭菜","pub_time":"2026年12月20日 10:00","pub_ts":1797732000}},
+	  {"module_content":{"paragraphs":[
+	    {"text":{"nodes":[{"word":{"words":"三张配图都要出现在卡片里"}}]}},
+	    {"pic":{"pics":[{"url":"https://i0.hdslb.com/bfs/new_dyn/a.jpg"},{"url":"https://i0.hdslb.com/bfs/new_dyn/b.png"}]}},
+	    {"pics":{"pics":[{"url":"https://i0.hdslb.com/bfs/new_dyn/c.jpg"}]}}
+	  ]}}
+	]}}}`)
+	got, err := parseDetail(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Images) != 3 || !strings.Contains(got.Text, "事件驱动毁灭之年") {
+		t.Fatalf("%+v", got)
+	}
+	card := buildCard("呆咪", true, got, post{})
+	if card.Template != "green" || card.Title != "📢 呆咪 发布了新动态" || card.Button != "查看当前动态" || len(card.Images) != 3 {
+		t.Fatalf("%+v", card)
+	}
+	if !strings.Contains(card.Body, "**事件驱动毁灭之年**") || !strings.Contains(card.Footer, "🕐 ") {
+		t.Fatalf("card body/footer %+v", card)
 	}
 }
 
@@ -222,7 +266,7 @@ func TestPinnedComment(t *testing.T) {
 	if err := app.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(send.cards) != 1 || !strings.Contains(send.cards[0].Title, "新置顶评论") || !strings.Contains(send.cards[0].Body, "lota") {
+	if len(send.cards) != 1 || !strings.Contains(send.cards[0].Title, "新置顶评论") || !strings.Contains(send.cards[0].Body, "lota") || send.cards[0].Button != "查看当前动态" || send.cards[0].Link == "" {
 		t.Fatalf("%+v", send.cards)
 	}
 	if err := app.Poll(context.Background()); err != nil {
@@ -230,6 +274,126 @@ func TestPinnedComment(t *testing.T) {
 	}
 	if len(send.cards) != 1 {
 		t.Fatalf("duplicate pin %d", len(send.cards))
+	}
+}
+
+func TestCardPayloadEmbedsPreviewImages(t *testing.T) {
+	var uploaded int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open-apis/auth/v3/tenant_access_token/internal", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"t-test","expire":7200}`))
+	})
+	mux.HandleFunc("/open-apis/im/v1/images", func(w http.ResponseWriter, r *http.Request) {
+		uploaded++
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("multipart: %v", err)
+		}
+		if r.FormValue("image_type") != "message" {
+			t.Errorf("image_type %s", r.FormValue("image_type"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"image_key":"img_v2_preview_` + strconv.Itoa(uploaded) + `"}}`))
+	})
+	mux.HandleFunc("/img/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0})
+	})
+	var payload map[string]any
+	mux.HandleFunc("/hook", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if json.Unmarshal(raw, &payload) != nil {
+			t.Errorf("payload %s", raw)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	card := buildCard("呆咪", true, post{
+		ID:     "1283000000000000001",
+		Text:   "事件驱动毁灭之年\n\n三张配图都要出现在卡片里",
+		PubTS:  1797732000,
+		Jump:   "https://www.bilibili.com/opus/1283000000000000001",
+		Images: []string{srv.URL + "/img/a.png", srv.URL + "/img/b.png", srv.URL + "/img/c.png"},
+	}, post{})
+	err := feishu{Webhook: srv.URL + "/hook", AppID: "cli_test", AppSecret: "secret", API: srv.URL, HTTP: srv.Client()}.Send(context.Background(), card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uploaded != 3 {
+		t.Fatalf("uploaded %d", uploaded)
+	}
+	raw, _ := json.Marshal(payload)
+	text := string(raw)
+	if strings.Contains(text, "查看配图") || strings.Contains(text, srv.URL+"/img/") {
+		t.Fatalf("external image leaked: %s", text)
+	}
+	elements := payload["card"].(map[string]any)["elements"].([]any)
+	imgs := 0
+	for _, el := range elements {
+		m := el.(map[string]any)
+		if m["tag"] == "img" {
+			imgs++
+			if m["preview"] != true || m["img_key"] == "" {
+				t.Fatalf("img %+v", m)
+			}
+		}
+	}
+	if imgs != 3 {
+		t.Fatalf("img count %d payload %s", imgs, text)
+	}
+	action := elements[len(elements)-1].(map[string]any)
+	btn := action["actions"].([]any)[0].(map[string]any)
+	if btn["url"] != "https://www.bilibili.com/opus/1283000000000000001" || btn["text"].(map[string]any)["content"] != "查看当前动态" {
+		t.Fatalf("button %+v", btn)
+	}
+}
+
+func TestMissingAppCredentialsKeepsTextCard(t *testing.T) {
+	var payload map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &payload)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0}`))
+	}))
+	defer srv.Close()
+	card := buildCard("呆咪", true, post{ID: "1", Text: "事件驱动毁灭之年\n\n正文", Images: []string{"https://i0.hdslb.com/bfs/new_dyn/a.jpg"}, Jump: "https://www.bilibili.com/opus/1"}, post{})
+	if err := (feishu{Webhook: srv.URL, HTTP: srv.Client()}).Send(context.Background(), card); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(payload)
+	text := string(raw)
+	if strings.Contains(text, `"tag":"img"`) || strings.Contains(text, "查看配图") || strings.Contains(text, "i0.hdslb.com") {
+		t.Fatalf("unexpected image fallback %s", text)
+	}
+	if !strings.Contains(text, "事件驱动毁灭之年") {
+		t.Fatalf("missing text %s", text)
+	}
+}
+
+func TestFirstSyncAnnouncesLastDay(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Unix(1797800000, 0)
+	recent := post{ID: "20", Author: "史诗级韭菜", Summary: "昨天的动态", Text: "昨天的动态\n\n正文", PubTS: now.Add(-20 * time.Hour).Unix(), Jump: "https://www.bilibili.com/opus/20"}
+	old := post{ID: "21", Author: "史诗级韭菜", Summary: "更早", Text: "更早\n\n正文", PubTS: now.Add(-30 * time.Hour).Unix()}
+	src := &memSource{items: []post{recent, old}, details: map[string]post{"20": recent, "21": old}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshEvery: time.Hour, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+		Store:  st, Source: src, Send: send, Now: func() time.Time { return now },
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(send.cards) != 1 || !strings.Contains(send.cards[0].Title, "发布了新动态") || send.cards[0].Link != recent.Jump {
+		t.Fatalf("%+v", send.cards)
 	}
 }
 

@@ -20,6 +20,11 @@ func CheckConfig(ctx context.Context, root string, probe bool) error {
 	} else {
 		fmt.Println("飞书：Webhook 已配置。")
 	}
+	if cfg.AppID == "" || cfg.AppSecret == "" {
+		fmt.Println("配图：还没有飞书应用凭证。卡片仍会发文字，图片要等 FEISHU_APP_ID 和 FEISHU_APP_SECRET 就绪后才能上传预览。")
+	} else {
+		fmt.Println("配图：应用凭证已配置，发送时会把图片上传成可预览的 image_key。")
+	}
 	if !probe {
 		return nil
 	}
@@ -107,6 +112,16 @@ func Catchup(ctx context.Context, root string, limit int, force bool) error {
 		if err != nil {
 			return err
 		}
+		if items[i].Jump != "" {
+			current.Jump = items[i].Jump
+		}
+		if items[i].Video {
+			current.Video = true
+			if current.Duration == 0 {
+				current.Duration = items[i].Duration
+			}
+		}
+		current.Images = mergeImages(current.Images, items[i].Images)
 		known, ok, err := app.Store.Get(current.ID)
 		if err != nil {
 			return err
@@ -161,12 +176,16 @@ func ReadStatusText(root string) (string, error) {
 	if s.Webhook {
 		wh = "已配置"
 	}
+	img := "未配置"
+	if s.ImageUpload {
+		img = "已配置"
+	}
 	errText := s.LastError
 	if errText == "" {
 		errText = "无"
 	}
-	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n最近错误：%s\n更新时间：%s",
-		s.CardName, s.Author, s.Tracked, s.Pinned, s.LastText, wh, errText, s.UpdatedAt.Format(timeFormat)), nil
+	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n配图上传：%s\n最近错误：%s\n更新时间：%s",
+		s.CardName, s.Author, s.Tracked, s.Pinned, s.LastText, wh, img, errText, s.UpdatedAt.Format(timeFormat)), nil
 }
 
 const timeFormat = "2006-01-02 15:04:05"

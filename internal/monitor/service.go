@@ -13,18 +13,19 @@ import (
 
 // Status is the process health snapshot served by tRPC-Go.
 type Status struct {
-	UpdatedAt time.Time `json:"updated_at"`
-	Mid       int64     `json:"mid"`
-	Author    string    `json:"author"`
-	CardName  string    `json:"card_name"`
-	LastPoll  time.Time `json:"last_poll"`
-	LastError string    `json:"last_error"`
-	Tracked   int       `json:"tracked"`
-	LastOpus  string    `json:"last_opus"`
-	LastText  string    `json:"last_text"`
-	Pinned    string    `json:"pinned"`
-	Webhook   bool      `json:"webhook_configured"`
-	Interval  int       `json:"interval_seconds"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Mid         int64     `json:"mid"`
+	Author      string    `json:"author"`
+	CardName    string    `json:"card_name"`
+	LastPoll    time.Time `json:"last_poll"`
+	LastError   string    `json:"last_error"`
+	Tracked     int       `json:"tracked"`
+	LastOpus    string    `json:"last_opus"`
+	LastText    string    `json:"last_text"`
+	Pinned      string    `json:"pinned"`
+	Webhook     bool      `json:"webhook_configured"`
+	ImageUpload bool      `json:"image_upload_configured"`
+	Interval    int       `json:"interval_seconds"`
 }
 
 type app struct {
@@ -77,12 +78,13 @@ func prepare(root string) (*app, error) {
 	}
 	n, _ := st.Count()
 	a.state = Status{
-		UpdatedAt: a.now(),
-		Mid:       cfg.Mid,
-		CardName:  cfg.Name(""),
-		Tracked:   n,
-		Webhook:   cfg.Webhook != "",
-		Interval:  int(cfg.Interval / time.Second),
+		UpdatedAt:   a.now(),
+		Mid:         cfg.Mid,
+		CardName:    cfg.Name(""),
+		Tracked:     n,
+		Webhook:     cfg.Webhook != "",
+		ImageUpload: cfg.AppID != "" && cfg.AppSecret != "",
+		Interval:    int(cfg.Interval / time.Second),
 	}
 	if b, err := os.ReadFile(filepath.Join(cfg.Root, "var", "status.json")); err == nil {
 		var prev Status
@@ -215,14 +217,14 @@ func (a *app) keepOldOnce() error {
 	if err != nil || done == "1" {
 		return err
 	}
-	if err := a.Store.KeepOld(a.now().Add(-18 * time.Hour).Unix()); err != nil {
+	if err := a.Store.KeepOld(a.now().Add(-24 * time.Hour).Unix()); err != nil {
 		return err
 	}
 	return a.Store.SetMeta("recent_kept", "1")
 }
 
 func (a *app) releaseRecent(context.Context) error {
-	pending, err := a.Store.UnsentSince(a.now().Add(-18 * time.Hour).Unix())
+	pending, err := a.Store.UnsentSince(a.now().Add(-24 * time.Hour).Unix())
 	if err != nil {
 		return err
 	}
@@ -258,6 +260,10 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 				filled = true
 			}
 		}
+		if known.Jump == "" && item.Jump != "" {
+			known.Jump = item.Jump
+			filled = true
+		}
 		if filled {
 			known.Hash = fingerprint(known.post)
 			if known.NotifiedHash != "" {
@@ -270,11 +276,11 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	}
 	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
 	unchanged := ok && known.Hash == known.NotifiedHash && item.Summary != "" && item.Summary == known.Summary
-	pinOnly := unchanged && !refresh && index < a.Config.PinCheckCount && known.CommentID != "" && a.now().Sub(known.PinChecked) >= a.Config.DetailRefreshEvery
-	if unchanged && !refresh && !pinOnly && known.CommentID != "" {
+	pinDue := index < a.Config.PinCheckCount && known.CommentID != "" && a.now().Sub(known.PinChecked) >= a.Config.DetailRefreshEvery
+	if unchanged && !refresh && !pinDue {
 		return known.post, nil
 	}
-	if pinOnly {
+	if unchanged && !refresh && pinDue {
 		return a.syncPin(ctx, known, first)
 	}
 	if item.Ready && (!ok || refresh || item.Summary != known.Summary) {
@@ -293,9 +299,7 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	if item.Summary != "" {
 		current.Summary = item.Summary
 	}
-	if len(current.Images) == 0 {
-		current.Images = item.Images
-	}
+	current.Images = mergeImages(current.Images, item.Images)
 	if item.Video {
 		current.Video = true
 		if current.Duration == 0 {
@@ -363,7 +367,7 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 	if !existed {
 		agedPin := current.Pinned && current.PubTS > 0 && now.Unix()-current.PubTS > 48*3600
 		age := now.Unix() - current.PubTS
-		recent := current.PubTS > 0 && age >= 0 && age <= 18*3600
+		recent := current.PubTS > 0 && age >= 0 && age <= 24*3600
 		if (first && !recent) || agedPin {
 			saved.NotifiedHash = hash
 			saved.PinNotified = current.PinRPID
@@ -444,6 +448,7 @@ func (a *app) note(err error) {
 	a.state.LastPoll = a.now()
 	a.state.Interval = int(a.Config.Interval / time.Second)
 	a.state.Webhook = a.Config.Webhook != ""
+	a.state.ImageUpload = a.Config.AppID != "" && a.Config.AppSecret != ""
 	if err != nil {
 		a.state.LastError = err.Error()
 	} else {

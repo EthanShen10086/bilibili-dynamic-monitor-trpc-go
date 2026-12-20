@@ -80,7 +80,7 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if current.Video && fresh {
 		return buildVideoCard(name, current)
 	}
-	c := card{Link: current.Link(), Button: "查看动态", Images: current.Images}
+	c := card{Link: current.Link(), Button: "查看当前动态", Images: uniqueImages(current.Images)}
 	if fresh {
 		c.Template = "green"
 		c.Title = "📢 " + name + " 发布了新动态"
@@ -90,6 +90,7 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 		} else {
 			c.Body = escapeLark(current.Text)
 		}
+		c.Primary = true
 	} else {
 		c.Template = "yellow"
 		c.Title = "✏️ " + name + " 编辑了动态"
@@ -100,6 +101,9 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 		} else {
 			c.Body = renderDiff(diffText(previous.Text, current.Text))
 		}
+	}
+	if strings.TrimSpace(c.Body) == "" {
+		c.Body = "（无正文）"
 	}
 	if len([]rune(c.Body)) > 3500 {
 		c.Body = string([]rune(c.Body)[:3500]) + "…"
@@ -143,7 +147,7 @@ func buildVideoCard(name string, current post) card {
 		Body:     body,
 		Footer:   footer,
 		Link:     current.Link(),
-		Images:   current.Images,
+		Images:   uniqueImages(current.Images),
 		Button:   "点击观看",
 		Primary:  true,
 	}
@@ -190,5 +194,7 @@ func buildPinCard(displayName string, current post) card {
 		Title:    "📌 " + name + " 的动态有新置顶评论",
 		Body:     body,
 		Link:     current.Link(),
+		Button:   "查看当前动态",
+		Primary:  true,
 	}
 }
