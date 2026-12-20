@@ -50,6 +50,20 @@ type fileConfig struct {
 	} `yaml:"state"`
 }
 
+func checkEnvPerm(root string) error {
+	info, err := os.Stat(filepath.Join(root, ".env"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("无法检查 .env 权限")
+	}
+	if info.Mode().Perm()&^0o600 != 0 {
+		return fmt.Errorf(".env 权限宽于 600，拒绝启动")
+	}
+	return nil
+}
+
 func LoadEnv(root string) {
 	b, err := os.ReadFile(filepath.Join(root, ".env"))
 	if err != nil {
@@ -73,6 +87,9 @@ func LoadEnv(root string) {
 }
 
 func LoadConfig(root string) (Config, error) {
+	if err := checkEnvPerm(root); err != nil {
+		return Config{}, err
+	}
 	LoadEnv(root)
 	b, err := os.ReadFile(filepath.Join(root, "config.yaml"))
 	if err != nil {

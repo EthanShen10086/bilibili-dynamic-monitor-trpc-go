@@ -181,6 +181,12 @@ ON CONFLICT(opus_id, kind) DO UPDATE SET current = excluded.current, previous = 
 	return err
 }
 
+func (s *store) Pending() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM outbox`).Scan(&n)
+	return n, err
+}
+
 func (s *store) Jobs() ([]job, error) {
 	rows, err := s.db.Query(`SELECT kind, current, previous FROM outbox ORDER BY opus_id, kind`)
 	if err != nil {

@@ -19,6 +19,11 @@ import (
 const ServiceName = "trpc.dynamic.monitor.Status"
 
 func Run(ctx context.Context, root string) error {
+	lock, err := monitor.AcquireInstanceLock(filepath.Join(root, "var"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	app, err := monitor.Open(root)
 	if err != nil {
 		return err
@@ -44,6 +49,7 @@ func Run(ctx context.Context, root string) error {
 	errCh := make(chan error, 2)
 	go func() { errCh <- app.Loop(worker) }()
 	go func() { errCh <- server.Serve() }()
+	go monitor.WatchLogs(worker, root)
 	var runErr error
 	select {
 	case runErr = <-errCh:
@@ -98,8 +104,7 @@ func handler(app *monitor.Runner) http.Handler {
 			write(w, http.StatusMethodNotAllowed, "")
 			return
 		}
-		s := app.Snapshot()
-		if !s.Live(time.Now()) || s.LastError != "" {
+		if err := app.Snapshot().Health(time.Now()); err != nil {
 			write(w, http.StatusServiceUnavailable, "unhealthy\n")
 			return
 		}

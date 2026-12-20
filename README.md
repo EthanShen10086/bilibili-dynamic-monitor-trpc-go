@@ -44,11 +44,18 @@ make build
 状态接口只听 `127.0.0.1:19039`（管理端口 `19038`），和开播提醒的端口错开。
 
 ```sh
-curl -f http://127.0.0.1:19039/livez
+curl -f http://127.0.0.1:19039/healthz
 curl http://127.0.0.1:19039/status
+./dist/monitor status
 ```
 
-`/livez` 只看进程还在轮询。`/healthz` 在最近一次拉动态失败时返回 503。
+`/livez` 只看进程还在轮询。`/healthz` 在最近错误非空，或最近一次成功拉到列表的时间过旧时返回 503。`service health` 先打印状态，再按同样规则决定是否失败。状态里有最近成功拉到列表的时间、待发送条数、当前等待秒数和下次大约再试的时间。失败退避时，等待秒数会大于 60。
+
+同一数据目录只允许一个发送进程。`run`、`catchup` 和 `test-notification` 会锁住 `var/monitor.lock`。锁已被占用时进程直接退出，不会双发。
+
+launchd 把标准输出和标准错误追加到 `var/monitor.log`、`var/monitor.err.log`，并一直打开这两个文件。进程启动后每 30 秒检查一次：单个文件达到 2 MiB 就复制成 `.1`，旧备份依次后移，最多保留 3 个备份，再把当前文件截断。这样 launchd 仍写同一个文件，日志不会无限追加。
+
+`.env` 权限宽于 `600` 时，启动、检查配置和发送都会失败。报错只说权限，不打印密钥。没有 `.env`、只靠环境变量注入时可以启动。
 
 停掉：
 
@@ -80,7 +87,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/monitor-linux-amd64 ./cmd
 ./monitor-linux-amd64 --root /opt/dynamic-monitor run
 ```
 
-容器里的健康检查访问容器自己的 `127.0.0.1:19039/livez`。状态接口不对外网开放。
+容器里的健康检查访问容器自己的 `127.0.0.1:19039/healthz`。最近错误非空，或最近成功拉到列表的时间过旧时，检查失败。状态接口不对外网开放。
 
 云上的 `service install` 会提示改用 compose 或 systemd。业务命令相同：`check-config --probe`、`test-notification`、`catchup`。
 
@@ -97,4 +104,5 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/monitor-linux-amd64 ./cmd
 - 最新 3 条即使摘要没变，也每 3 分钟回读一次详情，避免只改了后半段却漏掉。
 - B 站拒绝请求时，间隔加倍，最长 15 分钟，成功后回到 60 秒。
 - 发送失败会留在本地队列里，下次轮询继续发，不会把同一条记成已经通知。
-- 凭证只在 `.env`。仓库里没有 Webhook。
+- 凭证只在 `.env`，权限必须不宽于 `600`。仓库里没有 Webhook。
+- 同一数据目录同时只能有一个发送进程。日志按 2 MiB 轮转，保留 3 个备份。

@@ -21,12 +21,7 @@ func Service(root, action string) error {
 	case "stop":
 		return launchctl("bootout", domain()+"/"+serviceLabel)
 	case "health":
-		text, err := ReadStatusText(root)
-		if err != nil {
-			return err
-		}
-		fmt.Println(text)
-		return nil
+		return serviceHealth(root)
 	default:
 		return fmt.Errorf("用法: service install|start|stop|health")
 	}

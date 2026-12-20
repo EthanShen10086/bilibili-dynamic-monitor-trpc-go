@@ -18,14 +18,18 @@ type Status struct {
 	Author      string    `json:"author"`
 	CardName    string    `json:"card_name"`
 	LastPoll    time.Time `json:"last_poll"`
+	LastListOK  time.Time `json:"last_list_ok"`
 	LastError   string    `json:"last_error"`
 	Tracked     int       `json:"tracked"`
+	Pending     int       `json:"pending"`
 	LastOpus    string    `json:"last_opus"`
 	LastText    string    `json:"last_text"`
 	Pinned      string    `json:"pinned"`
 	Webhook     bool      `json:"webhook_configured"`
 	ImageUpload bool      `json:"image_upload_configured"`
 	Interval    int       `json:"interval_seconds"`
+	WaitSeconds int       `json:"wait_seconds"`
+	NextPollAt  time.Time `json:"next_poll_at"`
 }
 
 type app struct {
@@ -85,6 +89,10 @@ func prepare(root string) (*app, error) {
 		Webhook:     cfg.Webhook != "",
 		ImageUpload: cfg.AppID != "" && cfg.AppSecret != "",
 		Interval:    int(cfg.Interval / time.Second),
+		WaitSeconds: int(cfg.Interval / time.Second),
+	}
+	if n, err := st.Pending(); err == nil {
+		a.state.Pending = n
 	}
 	if b, err := os.ReadFile(filepath.Join(cfg.Root, "var", "status.json")); err == nil {
 		var prev Status
@@ -93,6 +101,7 @@ func prepare(root string) (*app, error) {
 			a.state.LastOpus = prev.LastOpus
 			a.state.LastText = prev.LastText
 			a.state.Pinned = prev.Pinned
+			a.state.LastListOK = prev.LastListOK
 		}
 	}
 	a.persistLocked()
@@ -112,24 +121,28 @@ func (a *app) Loop(ctx context.Context) error {
 			}
 		}
 		err := a.Poll(ctx)
-		a.note(err)
+		wait = a.nextWait(err, wait)
+		a.note(err, wait)
 		if ctx.Err() != nil {
 			return nil
 		}
-		if err != nil {
-			if be, ok := err.(*biliError); ok && be.Retry {
-				if wait < a.Config.Interval {
-					wait = a.Config.Interval
-				}
-				wait *= 2
-				if wait > 15*time.Minute {
-					wait = 15 * time.Minute
-				}
-				continue
-			}
-		}
-		wait = a.Config.Interval
 	}
+}
+
+func (a *app) nextWait(err error, wait time.Duration) time.Duration {
+	if err != nil {
+		if be, ok := err.(*biliError); ok && be.Retry {
+			if wait < a.Config.Interval {
+				wait = a.Config.Interval
+			}
+			wait *= 2
+			if wait > 15*time.Minute {
+				wait = 15 * time.Minute
+			}
+			return wait
+		}
+	}
+	return a.Config.Interval
 }
 
 func (a *app) Poll(ctx context.Context) error {
@@ -201,6 +214,7 @@ func (a *app) Poll(ctx context.Context) error {
 		a.state.LastOpus = newest.ID
 		a.state.LastText = newest.Summary
 		a.state.Pinned = pinned
+		a.state.LastListOK = a.now()
 		if a.state.LastText == "" {
 			a.state.LastText = newest.Text
 		}
@@ -449,14 +463,25 @@ func (a *app) flush(ctx context.Context) error {
 	return nil
 }
 
-func (a *app) note(err error) {
+func (a *app) note(err error, wait time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.state.UpdatedAt = a.now()
-	a.state.LastPoll = a.now()
+	now := a.now()
+	a.state.UpdatedAt = now
+	a.state.LastPoll = now
 	a.state.Interval = int(a.Config.Interval / time.Second)
 	a.state.Webhook = a.Config.Webhook != ""
 	a.state.ImageUpload = a.Config.AppID != "" && a.Config.AppSecret != ""
+	if a.Store != nil {
+		if n, pendingErr := a.Store.Pending(); pendingErr == nil {
+			a.state.Pending = n
+		}
+	}
+	if wait <= 0 {
+		wait = a.Config.Interval
+	}
+	a.state.WaitSeconds = int(wait / time.Second)
+	a.state.NextPollAt = now.Add(wait)
 	if err != nil {
 		a.state.LastError = err.Error()
 	} else {
@@ -512,9 +537,31 @@ func (r *Runner) Loop(ctx context.Context) error { return r.app.Loop(ctx) }
 func (r *Runner) Snapshot() Status { return r.snapshot() }
 
 func (s Status) Live(now time.Time) bool {
-	window := time.Duration(s.Interval)*time.Second*3 + 30*time.Second
+	return !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < s.liveWindow()
+}
+
+func (s Status) liveWindow() time.Duration {
+	sec := s.Interval
+	if s.WaitSeconds > sec {
+		sec = s.WaitSeconds
+	}
+	window := time.Duration(sec)*time.Second*3 + 30*time.Second
 	if window < time.Minute {
 		window = time.Minute
 	}
-	return !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < window
+	return window
+}
+
+// Health fails when the last poll left an error, or the last successful list is too old.
+func (s Status) Health(now time.Time) error {
+	if !s.Live(now) {
+		return fmt.Errorf("进程没有按时轮询")
+	}
+	if s.LastError != "" {
+		return fmt.Errorf("%s", s.LastError)
+	}
+	if s.LastListOK.IsZero() || now.Sub(s.LastListOK) >= s.liveWindow() {
+		return fmt.Errorf("最近一次成功拉取列表的时间过旧")
+	}
+	return nil
 }

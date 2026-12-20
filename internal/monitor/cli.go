@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 func CheckConfig(ctx context.Context, root string, probe bool) error {
@@ -54,6 +55,12 @@ func CheckConfig(ctx context.Context, root string, probe bool) error {
 }
 
 func TestNotification(ctx context.Context, root string) error {
+	return withSendLock(root, func() error {
+		return testNotification(ctx, root)
+	})
+}
+
+func testNotification(ctx context.Context, root string) error {
 	cfg, err := LoadConfig(root)
 	if err != nil {
 		return err
@@ -94,6 +101,12 @@ func ParseCatchup(args []string) (int, bool, error) {
 }
 
 func Catchup(ctx context.Context, root string, limit int, force bool) error {
+	return withSendLock(root, func() error {
+		return catchup(ctx, root, limit, force)
+	})
+}
+
+func catchup(ctx context.Context, root string, limit int, force bool) error {
 	app, err := prepare(root)
 	if err != nil {
 		return err
@@ -184,8 +197,45 @@ func ReadStatusText(root string) (string, error) {
 	if errText == "" {
 		errText = "无"
 	}
-	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n配图上传：%s\n最近错误：%s\n更新时间：%s",
-		s.CardName, s.Author, s.Tracked, s.Pinned, s.LastText, wh, img, errText, s.UpdatedAt.Format(timeFormat)), nil
+	lastOK := "尚未成功"
+	if !s.LastListOK.IsZero() {
+		lastOK = s.LastListOK.Format(timeFormat)
+	}
+	next := "未知"
+	if !s.NextPollAt.IsZero() {
+		next = s.NextPollAt.Format(timeFormat)
+	}
+	wait := s.WaitSeconds
+	if wait == 0 {
+		wait = s.Interval
+	}
+	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n待发送：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n配图上传：%s\n最近成功拉到列表：%s\n当前等待：%d 秒\n下次大约：%s\n最近错误：%s\n更新时间：%s",
+		s.CardName, s.Author, s.Tracked, s.Pending, s.Pinned, s.LastText, wh, img, lastOK, wait, next, errText, s.UpdatedAt.Format(timeFormat)), nil
+}
+
+func serviceHealth(root string) error {
+	text, err := ReadStatusText(root)
+	if err != nil {
+		return err
+	}
+	fmt.Println(text)
+	s, err := ReadStatus(root)
+	if err != nil {
+		return err
+	}
+	return s.Health(time.Now())
+}
+
+func ReadStatus(root string) (Status, error) {
+	b, err := os.ReadFile(filepath.Join(root, "var", "status.json"))
+	if err != nil {
+		return Status{}, fmt.Errorf("还没有状态文件，服务可能没启动")
+	}
+	var s Status
+	if json.Unmarshal(b, &s) != nil {
+		return Status{}, fmt.Errorf("状态文件无法解析")
+	}
+	return s, nil
 }
 
 const timeFormat = "2006-01-02 15:04:05"

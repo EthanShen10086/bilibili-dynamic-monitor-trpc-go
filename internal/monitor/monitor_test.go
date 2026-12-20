@@ -3,10 +3,12 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -704,7 +706,7 @@ func TestEmptySpaceFeedIsNotASuccessfulPoll(t *testing.T) {
 	if err == nil || err.Error() != "动态列表是空的：B 站返回 code 0 且 items 为空" {
 		t.Fatalf("poll err %v", err)
 	}
-	app.note(err)
+	app.note(err, 2*time.Minute)
 	if app.state.LastOpus != known.ID || app.state.LastText != known.Summary || app.state.Pinned != "最终的投资" {
 		t.Fatalf("lost last known %+v", app.state)
 	}
@@ -715,6 +717,175 @@ func TestEmptySpaceFeedIsNotASuccessfulPoll(t *testing.T) {
 		t.Fatalf("resent %+v", send.cards)
 	}
 }
+
+func TestEnvFileWiderThan600IsRejected(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("bilibili:\n  mid: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("FEISHU_WEBHOOK=\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(dir); err == nil || !strings.Contains(err.Error(), ".env") || strings.Contains(err.Error(), "FEISHU") {
+		t.Fatalf("wide env accepted or secret leaked: %v", err)
+	}
+	if err := os.Chmod(envPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstanceLockRejectsSecondHolder(t *testing.T) {
+	if dir := os.Getenv("MONITOR_LOCK_HELPER"); dir != "" {
+		lock, err := AcquireInstanceLock(dir)
+		if err != nil {
+			os.Exit(2)
+		}
+		defer lock.Close()
+		if err := os.WriteFile(filepath.Join(dir, "held"), []byte("1"), 0o600); err != nil {
+			os.Exit(3)
+		}
+		time.Sleep(2 * time.Second)
+		os.Exit(0)
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=TestInstanceLockRejectsSecondHolder")
+	cmd.Env = append(os.Environ(), "MONITOR_LOCK_HELPER="+dir)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "held")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("helper did not take the lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	lock, err := AcquireInstanceLock(dir)
+	if err == nil {
+		_ = lock.Close()
+		t.Fatal("second lock succeeded")
+	}
+	if !strings.Contains(err.Error(), "已有发送进程") {
+		t.Fatalf("lock error %v", err)
+	}
+}
+
+func TestRotateLogKeepsBoundedBackups(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "monitor.log")
+	if err := os.WriteFile(path, []byte(strings.Repeat("a", 64)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RotateLog(path, 32, 2); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() != 0 {
+		t.Fatalf("active log not truncated: %v %+v", err, info)
+	}
+	backup, err := os.ReadFile(path + ".1")
+	if err != nil || len(backup) != 64 {
+		t.Fatalf("backup %v %d", err, len(backup))
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("b", 64)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RotateLog(path, 32, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("c", 64)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RotateLog(path, 32, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
+		t.Fatal("kept more backups than the limit")
+	}
+	second, err := os.ReadFile(path + ".2")
+	if err != nil || string(second) != strings.Repeat("b", 64) {
+		t.Fatalf("oldest kept backup %v %q", err, second)
+	}
+}
+
+func TestStatusRecordsSuccessPendingAndWait(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetMeta("bootstrapped", "1"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1797800000, 0)
+	item := post{ID: "20", Author: "史诗级韭菜", Summary: "新动态", Text: "新动态\n\n正文", PubTS: now.Unix(), Jump: "https://www.bilibili.com/opus/20", Ready: true}
+	src := &memSource{items: []post{item}, details: map[string]post{"20": item}}
+	send := &memSend{}
+	app := &app{
+		Config: Config{Root: dir, Mid: 1, DisplayName: "呆咪", Interval: time.Minute, DetailRefreshEvery: time.Hour, Webhook: "https://open.feishu.cn/open-apis/bot/v2/hook/test"},
+		Store:  st, Source: src, Send: send, Now: func() time.Time { return now },
+	}
+	if err := app.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	app.note(nil, time.Minute)
+	got := app.snapshot()
+	if !got.LastListOK.Equal(now) || got.Pending != 0 || got.WaitSeconds != 60 || got.NextPollAt.IsZero() {
+		t.Fatalf("success status %+v", got)
+	}
+	src.listErr = &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true}
+	if err := st.Enqueue("new", item, post{}); err != nil {
+		t.Fatal(err)
+	}
+	send.cards = nil
+	app.Send = failSend{}
+	pollErr := app.Poll(context.Background())
+	if pollErr == nil {
+		t.Fatal("expected poll failure")
+	}
+	app.note(pollErr, 2*time.Minute)
+	got = app.snapshot()
+	if !got.LastListOK.Equal(now) || got.Pending != 1 || got.WaitSeconds != 120 || got.LastError == "" {
+		t.Fatalf("failure status %+v", got)
+	}
+	if got.NextPollAt.Before(now.Add(2 * time.Minute)) {
+		t.Fatalf("next poll %s", got.NextPollAt)
+	}
+}
+
+func TestHealthFailsOnErrorOrStaleSuccess(t *testing.T) {
+	now := time.Unix(1797800000, 0)
+	fresh := Status{Interval: 60, UpdatedAt: now, LastListOK: now.Add(-time.Minute)}
+	if err := fresh.Health(now); err != nil {
+		t.Fatal(err)
+	}
+	failed := fresh
+	failed.LastError = "动态列表是空的：B 站返回 code 0 且 items 为空"
+	if err := failed.Health(now); err == nil {
+		t.Fatal("error status accepted")
+	}
+	stale := fresh
+	stale.LastListOK = now.Add(-10 * time.Minute)
+	if err := stale.Health(now); err == nil {
+		t.Fatal("stale success accepted")
+	}
+	if fresh.Live(now) != true {
+		t.Fatal("live window changed")
+	}
+}
+
+type failSend struct{}
+
+func (failSend) Send(context.Context, card) error { return fmt.Errorf("飞书暂时不可用") }
 
 func TestConfigRejectsFastPoll(t *testing.T) {
 	dir := t.TempDir()
