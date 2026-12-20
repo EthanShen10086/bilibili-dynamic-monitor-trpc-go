@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 func CheckConfig(ctx context.Context, root string, probe bool) error {
@@ -19,6 +20,11 @@ func CheckConfig(ctx context.Context, root string, probe bool) error {
 		fmt.Println("飞书：还没有 Webhook。把群机器人地址写入 .env 后才能发消息。")
 	} else {
 		fmt.Println("飞书：Webhook 已配置。")
+	}
+	if cfg.AppID == "" || cfg.AppSecret == "" {
+		fmt.Println("配图：还没有飞书应用凭证。卡片仍会发文字，图片要等 FEISHU_APP_ID 和 FEISHU_APP_SECRET 就绪后才能上传预览。")
+	} else {
+		fmt.Println("配图：应用凭证已配置，发送时会把图片上传成可预览的 image_key。")
 	}
 	if !probe {
 		return nil
@@ -49,6 +55,12 @@ func CheckConfig(ctx context.Context, root string, probe bool) error {
 }
 
 func TestNotification(ctx context.Context, root string) error {
+	return withSendLock(root, func() error {
+		return testNotification(ctx, root)
+	})
+}
+
+func testNotification(ctx context.Context, root string) error {
 	cfg, err := LoadConfig(root)
 	if err != nil {
 		return err
@@ -89,6 +101,12 @@ func ParseCatchup(args []string) (int, bool, error) {
 }
 
 func Catchup(ctx context.Context, root string, limit int, force bool) error {
+	return withSendLock(root, func() error {
+		return catchup(ctx, root, limit, force)
+	})
+}
+
+func catchup(ctx context.Context, root string, limit int, force bool) error {
 	app, err := prepare(root)
 	if err != nil {
 		return err
@@ -107,6 +125,16 @@ func Catchup(ctx context.Context, root string, limit int, force bool) error {
 		if err != nil {
 			return err
 		}
+		if items[i].Jump != "" {
+			current.Jump = items[i].Jump
+		}
+		if items[i].Video {
+			current.Video = true
+			if current.Duration == 0 {
+				current.Duration = items[i].Duration
+			}
+		}
+		current.Images = mergeImages(current.Images, items[i].Images)
 		known, ok, err := app.Store.Get(current.ID)
 		if err != nil {
 			return err
@@ -161,12 +189,53 @@ func ReadStatusText(root string) (string, error) {
 	if s.Webhook {
 		wh = "已配置"
 	}
+	img := "未配置"
+	if s.ImageUpload {
+		img = "已配置"
+	}
 	errText := s.LastError
 	if errText == "" {
 		errText = "无"
 	}
-	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n最近错误：%s\n更新时间：%s",
-		s.CardName, s.Author, s.Tracked, s.Pinned, s.LastText, wh, errText, s.UpdatedAt.Format(timeFormat)), nil
+	lastOK := "尚未成功"
+	if !s.LastListOK.IsZero() {
+		lastOK = s.LastListOK.Format(timeFormat)
+	}
+	next := "未知"
+	if !s.NextPollAt.IsZero() {
+		next = s.NextPollAt.Format(timeFormat)
+	}
+	wait := s.WaitSeconds
+	if wait == 0 {
+		wait = s.Interval
+	}
+	return fmt.Sprintf("卡片标题：%s\nB站昵称：%s\n跟踪：%d\n待发送：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n配图上传：%s\n最近成功拉到列表：%s\n当前等待：%d 秒\n下次大约：%s\n最近错误：%s\n更新时间：%s",
+		s.CardName, s.Author, s.Tracked, s.Pending, s.Pinned, s.LastText, wh, img, lastOK, wait, next, errText, s.UpdatedAt.Format(timeFormat)), nil
+}
+
+func serviceHealth(root string) error {
+	text, err := ReadStatusText(root)
+	if err != nil {
+		return err
+	}
+	fmt.Println(text)
+	s, err := ReadStatus(root)
+	if err != nil {
+		return err
+	}
+	return s.Health(time.Now())
+}
+
+func ReadStatus(root string) (Status, error) {
+	b, err := os.ReadFile(filepath.Join(root, "var", "status.json"))
+	if err != nil {
+		return Status{}, fmt.Errorf("还没有状态文件，服务可能没启动")
+	}
+	var s Status
+	if json.Unmarshal(b, &s) != nil {
+		return Status{}, fmt.Errorf("状态文件无法解析")
+	}
+	return s, nil
 }
 
 const timeFormat = "2006-01-02 15:04:05"

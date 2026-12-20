@@ -8,20 +8,33 @@
 
 ## 本机
 
-需要 Go 1.26 或更新。
+需要 Go 1.26 或更新。launchd 跑的是 `dist/monitor`。
 
 ```sh
 make build
 cp .env.example .env
 chmod 600 .env
-# 在目标飞书群添加自定义机器人，打开签名校验，把地址和密钥写入 .env
-./bin/monitor check-config --probe
-./bin/monitor test-notification
-./bin/monitor service install
-./bin/monitor service health
+# 在「史诗级韭菜」群添加自定义机器人，打开签名校验，把地址和密钥写入 .env
+# 配图预览还要把飞书自建应用的 FEISHU_APP_ID 和 FEISHU_APP_SECRET 写入 .env
+./dist/monitor check-config --probe
+./dist/monitor test-notification
+./dist/monitor service install
+./dist/monitor service health
 ```
 
-首次启动只把当前已经能看到的动态记成基线，不会把历史动态灌进群。之后的新动态和编辑会发。要补最近几条：
+已经装过服务时，更新这一支代码后：
+
+```sh
+git fetch origin cursor/feishu-inline-images-b7e0
+git checkout cursor/feishu-inline-images-b7e0
+git pull origin cursor/feishu-inline-images-b7e0
+make build
+./dist/monitor service start
+./dist/monitor service health
+./dist/monitor check-config
+```
+
+首次启动会把最近一天里还没发过的动态补进群，更早的只记成基线。之后的新动态和编辑会发。要补最近几条：
 
 ```sh
 ./bin/monitor catchup --limit 5
@@ -31,11 +44,18 @@ chmod 600 .env
 状态接口只听 `127.0.0.1:19039`（管理端口 `19038`），和开播提醒的端口错开。
 
 ```sh
-curl -f http://127.0.0.1:19039/livez
+curl -f http://127.0.0.1:19039/healthz
 curl http://127.0.0.1:19039/status
+./dist/monitor status
 ```
 
-`/livez` 只看进程还在轮询。`/healthz` 在最近一次拉动态失败时返回 503。
+`/livez` 只看进程还在轮询。`/healthz` 在最近错误非空，或最近一次成功拉到列表的时间过旧时返回 503。`service health` 先打印状态，再按同样规则决定是否失败。状态里有最近成功拉到列表的时间、待发送条数、当前等待秒数和下次大约再试的时间。失败退避时，等待秒数会大于 60。
+
+同一数据目录只允许一个发送进程。`run`、`catchup` 和 `test-notification` 会锁住 `var/monitor.lock`。锁已被占用时进程直接退出，不会双发。
+
+launchd 把标准输出和标准错误追加到 `var/monitor.log`、`var/monitor.err.log`，并一直打开这两个文件。进程启动后每 30 秒检查一次：单个文件达到 2 MiB 就复制成 `.1`，旧备份依次后移，最多保留 3 个备份，再把当前文件截断。这样 launchd 仍写同一个文件，日志不会无限追加。
+
+`.env` 权限宽于 `600` 时，启动、检查配置和发送都会失败。报错只说权限，不打印密钥。没有 `.env`、只靠环境变量注入时可以启动。
 
 停掉：
 
@@ -67,19 +87,22 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/monitor-linux-amd64 ./cmd
 ./monitor-linux-amd64 --root /opt/dynamic-monitor run
 ```
 
-容器里的健康检查访问容器自己的 `127.0.0.1:19039/livez`。状态接口不对外网开放。
+容器里的健康检查访问容器自己的 `127.0.0.1:19039/healthz`。最近错误非空，或最近成功拉到列表的时间过旧时，检查失败。状态接口不对外网开放。
 
 云上的 `service install` 会提示改用 compose 或 systemd。业务命令相同：`check-config --probe`、`test-notification`、`catchup`。
 
 ## 行为
 
-截图里出现过的三种卡片都会发：新动态、编辑（红字删除、绿字新增）、UP 主新置顶评论。没在截图里见过的类型，例如取消置顶、普通评论、删除动态，不会发。
+截图里出现过的卡片都会发：绿色「发布了新动态」、黄色「编辑了动态」（红字删除、绿字新增）、橙色「新置顶评论」、蓝色「发布了新视频」。按钮打开这一条动态或这一条视频，不跳到空间首页。没在截图里见过的类型，例如取消置顶、普通评论、删除动态，不会发。
+
+配图和视频封面要出现在卡片里，并且能点开预览。动态配图按旧群做成左侧紧凑图，完整显示；视频封面仍铺满卡片。飞书自定义机器人不能直接引用 B 站外链图，也不能用「查看配图」这种文字链接代替。发送前会把图片下载下来，用飞书自建应用上传成 `image_key`，再放进卡片的 `img` 组件。这需要 `.env` 里的 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`，应用要开通机器人能力和上传图片权限。凭证还没配好时，文字卡片照常发，配图不会假装已经显示。
 
 飞书要单独建一个群，不要用开播提醒那个群。自定义机器人不能由程序建群：在飞书新建群，添加自定义机器人并打开签名校验，把 Webhook 和密钥写入本仓库 `.env`，再执行 `./bin/monitor service start`。
 
-- 每 60 秒拉一页动态列表。摘要没变就不读详情。
+- 每 60 秒拉一页动态列表。摘要没变就不读详情。列表为空或 B 站拒绝请求时拉长间隔，不会连续重试。
 - 最近 8 条每 3 分钟查一次置顶评论。置顶从无到有，或换成另一条，才发「新置顶评论」。首次看到的现有置顶只记下来，不补发。
 - 最新 3 条即使摘要没变，也每 3 分钟回读一次详情，避免只改了后半段却漏掉。
 - B 站拒绝请求时，间隔加倍，最长 15 分钟，成功后回到 60 秒。
 - 发送失败会留在本地队列里，下次轮询继续发，不会把同一条记成已经通知。
-- 凭证只在 `.env`。仓库里没有 Webhook。
+- 凭证只在 `.env`，权限必须不宽于 `600`。仓库里没有 Webhook。
+- 同一数据目录同时只能有一个发送进程。日志按 2 MiB 轮转，保留 3 个备份。

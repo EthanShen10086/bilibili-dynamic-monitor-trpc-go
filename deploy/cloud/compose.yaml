@@ -10,7 +10,7 @@ services:
       - monitor-state:/app/var
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:19039/livez"]
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:19039/healthz"]
       interval: 30s
       timeout: 3s
       retries: 3

@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"crypto/md5"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -135,6 +136,14 @@ func (c *biliClient) signed(ctx context.Context, raw string, params map[string]s
 	return nil, last
 }
 
+func dmImgToken(raw string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(raw))
+	if len(encoded) >= 2 {
+		return encoded[:len(encoded)-2]
+	}
+	return encoded
+}
+
 func cloneParams(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {
@@ -162,7 +171,7 @@ func (c *biliClient) wbi(ctx context.Context, force bool) (string, error) {
 		} `json:"data"`
 	}
 	if json.Unmarshal(body, &nav) != nil || nav.Data.WBI.Img == "" || nav.Data.WBI.Sub == "" {
-		return "", fmt.Errorf("拿不到 B 站签名参数")
+		return "", &biliError{Code: -1, Text: "拿不到 B 站签名参数", Retry: true}
 	}
 	c.mixin = mixinKey(urlKey(nav.Data.WBI.Img), urlKey(nav.Data.WBI.Sub))
 	c.expiry = c.now().Add(30 * time.Minute)
@@ -219,7 +228,7 @@ func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool
 		Message string `json:"message"`
 	}
 	if json.Unmarshal(body, &code) != nil {
-		return nil, fmt.Errorf("B 站返回无法解析")
+		return nil, &biliError{Code: -1, Text: "B 站返回无法解析", Retry: true}
 	}
 	if code.Code != 0 {
 		retry := code.Code == -412 || code.Code == -352 || code.Code == -509 || code.Code == -799
@@ -239,19 +248,46 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 		"timezone_offset": "-480",
 		"platform":        "web",
 		"web_location":    "333.1387",
-		"features":        "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion,onlyfansAssetsV2,ugcDelete,onlyfansQaCard",
+		"features":        "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardUser",
+		// 空间页会带上这些参数。缺少时接口常返回 code 0，但 items 是空的。
+		// 参数齐全时仍可能偶发空列表，空响应不能当成没有新动态。
+		"dm_img_list":            "[]",
+		"dm_img_str":             dmImgToken("WebGL 1.0 (OpenGL ES 2.0 Chromium)"),
+		"dm_cover_img_str":       dmImgToken("ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)Google Inc. (Apple)"),
+		"dm_img_inter":           `{"ds":[],"wh":[5123,5241,81],"of":[92,184,92]}`,
+		"x-bili-locale-json":     `{"c_locale":{"language":"zh","script":"Hans"},"always_translate":false}`,
+		"x-bili-device-req-json": `{"platform":"web","device":"pc","spmid":"333.1387","mobi_app":"web_cn"}`,
 	}, "https://space.bilibili.com/"+strconv.FormatInt(mid, 10)+"/dynamic")
 	if err != nil {
 		return nil, err
+	}
+	rawItems, err := spaceFeedItemCount(body)
+	if err != nil {
+		return nil, err
+	}
+	if rawItems == 0 {
+		return nil, &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true}
 	}
 	posts, err := parseSpaceFeed(body)
 	if err != nil {
 		return nil, err
 	}
 	if len(posts) == 0 {
-		return nil, &biliError{Code: -1, Text: "动态列表是空的", Retry: true}
+		return nil, &biliError{Code: -1, Text: "动态列表是空的：接口有条目但没有解析出动态", Retry: true}
 	}
 	return posts, nil
+}
+
+func spaceFeedItemCount(body []byte) (int, error) {
+	var out struct {
+		Data struct {
+			Items []json.RawMessage `json:"items"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &out) != nil {
+		return 0, &biliError{Code: -1, Text: "动态列表无法解析", Retry: true}
+	}
+	return len(out.Data.Items), nil
 }
 
 func parseSpaceFeed(body []byte) ([]post, error) {
@@ -285,23 +321,26 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 								Summary struct {
 									Text string `json:"text"`
 								} `json:"summary"`
-								Pics []struct {
-									URL string `json:"url"`
-								} `json:"pics"`
+								Pics []picRef `json:"pics"`
 							} `json:"opus"`
 							Draw struct {
-								Items []struct {
-									Src string `json:"src"`
-								} `json:"items"`
+								Items []picRef `json:"items"`
 							} `json:"draw"`
 							Archive struct {
-								Title    string `json:"title"`
-								Desc     string `json:"desc"`
-								Cover    string `json:"cover"`
-								Duration int    `json:"duration"`
-								JumpURL  string `json:"jump_url"`
-								Bvid     string `json:"bvid"`
+								Title        string       `json:"title"`
+								Desc         string       `json:"desc"`
+								Cover        string       `json:"cover"`
+								Duration     flexDuration `json:"duration"`
+								DurationText string       `json:"duration_text"`
+								JumpURL      string       `json:"jump_url"`
+								Bvid         string       `json:"bvid"`
 							} `json:"archive"`
+							Article struct {
+								Title   string   `json:"title"`
+								Desc    string   `json:"desc"`
+								Covers  []string `json:"covers"`
+								JumpURL string   `json:"jump_url"`
+							} `json:"article"`
 						} `json:"major"`
 					} `json:"module_dynamic"`
 				} `json:"modules"`
@@ -309,7 +348,7 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		} `json:"data"`
 	}
 	if json.Unmarshal(body, &out) != nil {
-		return nil, fmt.Errorf("动态列表无法解析")
+		return nil, &biliError{Code: -1, Text: "动态列表无法解析", Retry: true}
 	}
 	posts := make([]post, 0, len(out.Data.Items))
 	for _, item := range out.Data.Items {
@@ -318,11 +357,18 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		}
 		opus := item.Modules.Dynamic.Major.Opus
 		archive := item.Modules.Dynamic.Major.Archive
+		article := item.Modules.Dynamic.Major.Article
 		title := strings.TrimSpace(opus.Title)
 		jump := opus.JumpURL
 		if title == "" {
 			title = strings.TrimSpace(archive.Title)
 			jump = archive.JumpURL
+		}
+		if title == "" {
+			title = strings.TrimSpace(article.Title)
+			if jump == "" {
+				jump = article.JumpURL
+			}
 		}
 		body := strings.TrimSpace(opus.Summary.Text)
 		if body == "" {
@@ -330,6 +376,12 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		}
 		if body == "" {
 			body = strings.TrimSpace(archive.Desc)
+			if body == "-" {
+				body = ""
+			}
+		}
+		if body == "" {
+			body = strings.TrimSpace(article.Desc)
 		}
 		bodyText := title
 		if body != "" && body != title {
@@ -346,23 +398,28 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 		if i := strings.IndexByte(summary, '\n'); i >= 0 {
 			summary = strings.TrimSpace(summary[:i])
 		}
-		if jump == "" && archive.Bvid != "" {
+		video := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
+		if video {
+			if archive.JumpURL != "" {
+				jump = archive.JumpURL
+			} else if archive.Bvid != "" {
+				jump = "https://www.bilibili.com/video/" + archive.Bvid
+			}
+		} else if jump == "" && archive.Bvid != "" {
 			jump = "https://www.bilibili.com/video/" + archive.Bvid
 		}
 		var images []string
 		for _, pic := range opus.Pics {
-			if u := httpsURL(strings.TrimSpace(pic.URL)); u != "" {
-				images = append(images, u)
-			}
+			images = appendImage(images, pic.URL, pic.Src)
 		}
 		for _, pic := range item.Modules.Dynamic.Major.Draw.Items {
-			if u := httpsURL(strings.TrimSpace(pic.Src)); u != "" {
-				images = append(images, u)
-			}
+			images = appendImage(images, pic.Src, pic.URL)
 		}
-		video := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
+		for _, cover := range article.Covers {
+			images = appendImage(images, cover)
+		}
 		if video {
-			if cover := httpsURL(strings.TrimSpace(archive.Cover)); cover != "" {
+			if cover := normalizeImageURL(archive.Cover); cover != "" {
 				images = []string{cover}
 			}
 		}
@@ -375,7 +432,7 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 			Text:        bodyText,
 			Images:      images,
 			Video:       video,
-			Duration:    archive.Duration,
+			Duration:    archiveSeconds(archive.Duration, archive.DurationText),
 			Pinned:      item.Modules.Tag.Text == "置顶",
 			Jump:        jump,
 			CommentType: item.Basic.CommentType,
@@ -423,7 +480,7 @@ func (c *biliClient) Pin(ctx context.Context, commentType int, commentID string)
 		} `json:"data"`
 	}
 	if json.Unmarshal(body, &out) != nil {
-		return pinInfo{}, false, fmt.Errorf("评论区无法解析")
+		return pinInfo{}, false, &biliError{Code: -1, Text: "评论区无法解析", Retry: true}
 	}
 	upper := out.Data.Top.Upper
 	if upper == nil || strings.TrimSpace(upper.Content.Message) == "" || upper.RPID == "" {
@@ -437,6 +494,68 @@ func (c *biliClient) Pin(ctx context.Context, commentType int, commentID string)
 		Replies: upper.RCount,
 		At:      int64(upper.CTime),
 	}, true, nil
+}
+
+type picRef struct {
+	URL    string `json:"url"`
+	Src    string `json:"src"`
+	ImgSrc string `json:"img_src"`
+}
+
+func archiveSeconds(duration flexDuration, text string) int {
+	if duration > 0 {
+		return int(duration)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0
+	}
+	var parsed flexDuration
+	if err := parsed.UnmarshalJSON([]byte(`"` + text + `"`)); err != nil {
+		return 0
+	}
+	return int(parsed)
+}
+
+type flexDuration int
+
+func (d *flexDuration) UnmarshalJSON(b []byte) error {
+	b = bytesTrim(b)
+	if len(b) == 0 || string(b) == "null" {
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil
+		}
+		if strings.Contains(s, ":") {
+			parts := strings.Split(s, ":")
+			total := 0
+			for _, part := range parts {
+				n, err := strconv.Atoi(part)
+				if err != nil {
+					return err
+				}
+				total = total*60 + n
+			}
+			*d = flexDuration(total)
+			return nil
+		}
+		n, err := strconv.Atoi(s)
+		*d = flexDuration(n)
+		return err
+	}
+	var n int
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*d = flexDuration(n)
+	return nil
 }
 
 type flexInt64 int64
@@ -478,49 +597,16 @@ func parseDetail(body []byte) (post, error) {
 				Basic struct {
 					CommentType int    `json:"comment_type"`
 					CommentID   string `json:"comment_id_str"`
+					JumpURL     string `json:"jump_url"`
 				} `json:"basic"`
-				Modules []struct {
-					Top *struct {
-						Display struct {
-							Album struct {
-								Pics []struct {
-									URL string `json:"url"`
-								} `json:"pics"`
-							} `json:"album"`
-						} `json:"display"`
-					} `json:"module_top"`
-					Title *struct {
-						Text string `json:"text"`
-					} `json:"module_title"`
-					Author *struct {
-						Name    string    `json:"name"`
-						PubTime string    `json:"pub_time"`
-						PubTS   flexInt64 `json:"pub_ts"`
-					} `json:"module_author"`
-					Content *struct {
-						Paragraphs []struct {
-							Text *struct {
-								Nodes []struct {
-									Word *struct {
-										Words string `json:"words"`
-									} `json:"word"`
-								} `json:"nodes"`
-							} `json:"text"`
-							Pic *struct {
-								Pics []struct {
-									URL string `json:"url"`
-								} `json:"pics"`
-							} `json:"pic"`
-						} `json:"paragraphs"`
-					} `json:"module_content"`
-				} `json:"modules"`
+				Modules []detailModule `json:"modules"`
 			} `json:"item"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(body, &out) != nil || out.Data.Item.ID == "" {
-		return post{}, fmt.Errorf("动态详情无法解析")
+		return post{}, &biliError{Code: -1, Text: "动态详情无法解析", Retry: true}
 	}
-	p := post{ID: out.Data.Item.ID, CommentType: out.Data.Item.Basic.CommentType, CommentID: out.Data.Item.Basic.CommentID}
+	p := post{ID: out.Data.Item.ID, CommentType: out.Data.Item.Basic.CommentType, CommentID: out.Data.Item.Basic.CommentID, Jump: out.Data.Item.Basic.JumpURL}
 	var text strings.Builder
 	var title string
 	for _, module := range out.Data.Item.Modules {
@@ -531,36 +617,24 @@ func parseDetail(body []byte) (post, error) {
 			p.Author = module.Author.Name
 			p.PubLabel = module.Author.PubTime
 			p.PubTS = int64(module.Author.PubTS)
+			if p.Jump == "" {
+				p.Jump = module.Author.JumpURL
+			}
 		}
 		if module.Top != nil {
 			for _, pic := range module.Top.Display.Album.Pics {
-				if pic.URL != "" {
-					p.Images = append(p.Images, httpsURL(pic.URL))
-				}
+				p.Images = appendImage(p.Images, pic.URL, pic.Src)
 			}
 		}
 		if module.Content == nil {
 			continue
 		}
 		for _, para := range module.Content.Paragraphs {
-			if para.Pic != nil {
-				for _, pic := range para.Pic.Pics {
-					if u := httpsURL(strings.TrimSpace(pic.URL)); u != "" {
-						p.Images = append(p.Images, u)
-					}
-				}
-			}
-			if para.Text == nil {
-				continue
-			}
-			for _, node := range para.Text.Nodes {
-				if node.Word != nil {
-					text.WriteString(node.Word.Words)
-				}
-			}
-			text.WriteByte('\n')
+			p.Images = appendParagraphImages(p.Images, para.Pic, para.Pics)
+			writeParagraphText(&text, para)
 		}
 	}
+	p.Images = uniqueImages(p.Images)
 	p.Text = strings.TrimSpace(text.String())
 	if title != "" && !strings.HasPrefix(p.Text, title) {
 		if p.Text == "" {
@@ -569,8 +643,11 @@ func parseDetail(body []byte) (post, error) {
 			p.Text = title + "\n\n" + p.Text
 		}
 	}
-	if p.Text == "" {
+	if p.Text == "" && len(p.Images) == 0 {
 		return post{}, fmt.Errorf("动态 %s 没有正文", p.ID)
+	}
+	if p.Text == "" {
+		p.Text = "（配图动态）"
 	}
 	p.Summary = p.Text
 	if i := strings.IndexByte(p.Summary, '\n'); i >= 0 {
@@ -579,12 +656,171 @@ func parseDetail(body []byte) (post, error) {
 	return p, nil
 }
 
+type detailModule struct {
+	Top *struct {
+		Display struct {
+			Album struct {
+				Pics []picRef `json:"pics"`
+			} `json:"album"`
+		} `json:"display"`
+	} `json:"module_top"`
+	Title *struct {
+		Text string `json:"text"`
+	} `json:"module_title"`
+	Author *struct {
+		Name    string    `json:"name"`
+		PubTime string    `json:"pub_time"`
+		PubTS   flexInt64 `json:"pub_ts"`
+		JumpURL string    `json:"jump_url"`
+	} `json:"module_author"`
+	Content *struct {
+		Paragraphs []detailParagraph `json:"paragraphs"`
+	} `json:"module_content"`
+}
+
+type detailParagraph struct {
+	Text *struct {
+		Nodes []detailNode `json:"nodes"`
+	} `json:"text"`
+	Pic  json.RawMessage `json:"pic"`
+	Pics json.RawMessage `json:"pics"`
+	List *struct {
+		Items []struct {
+			Nodes []detailNode `json:"nodes"`
+		} `json:"items"`
+	} `json:"list"`
+}
+
+type detailNode struct {
+	Word *struct {
+		Words string `json:"words"`
+	} `json:"word"`
+	Rich *struct {
+		Text     string `json:"text"`
+		OrigText string `json:"orig_text"`
+	} `json:"rich"`
+}
+
+func writeParagraphText(text *strings.Builder, para detailParagraph) {
+	wrote := false
+	if para.Text != nil {
+		for _, node := range para.Text.Nodes {
+			if s := nodeText(node); s != "" {
+				text.WriteString(s)
+				wrote = true
+			}
+		}
+	}
+	if para.List != nil {
+		for _, item := range para.List.Items {
+			if wrote {
+				text.WriteByte('\n')
+			}
+			for _, node := range item.Nodes {
+				text.WriteString(nodeText(node))
+			}
+			wrote = true
+		}
+	}
+	if wrote {
+		text.WriteByte('\n')
+	}
+}
+
+func nodeText(node detailNode) string {
+	if node.Word != nil && node.Word.Words != "" {
+		return node.Word.Words
+	}
+	if node.Rich != nil {
+		if node.Rich.OrigText != "" {
+			return node.Rich.OrigText
+		}
+		return node.Rich.Text
+	}
+	return ""
+}
+
+func appendParagraphImages(images []string, raws ...json.RawMessage) []string {
+	for _, raw := range raws {
+		if len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var block struct {
+			Pics []picRef `json:"pics"`
+			URL  string   `json:"url"`
+			Src  string   `json:"src"`
+		}
+		if json.Unmarshal(raw, &block) == nil {
+			images = appendImage(images, block.URL, block.Src)
+			for _, pic := range block.Pics {
+				images = appendImage(images, pic.URL, pic.Src, pic.ImgSrc)
+			}
+			continue
+		}
+		var list []picRef
+		if json.Unmarshal(raw, &list) == nil {
+			for _, pic := range list {
+				images = appendImage(images, pic.URL, pic.Src, pic.ImgSrc)
+			}
+		}
+	}
+	return images
+}
+
+func appendImage(images []string, candidates ...string) []string {
+	for _, raw := range candidates {
+		if u := normalizeImageURL(raw); u != "" {
+			for _, existing := range images {
+				if existing == u {
+					return images
+				}
+			}
+			return append(images, u)
+		}
+	}
+	return images
+}
+
+func uniqueImages(images []string) []string {
+	out := make([]string, 0, len(images))
+	for _, raw := range images {
+		out = appendImage(out, raw)
+	}
+	return out
+}
+
+func mergeImages(primary, extra []string) []string {
+	out := uniqueImages(primary)
+	for _, raw := range extra {
+		out = appendImage(out, raw)
+	}
+	return out
+}
+
+func normalizeImageURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	raw = httpsURL(raw)
+	if i := strings.IndexByte(raw, '@'); i >= 0 {
+		raw = raw[:i]
+	}
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
+		raw = raw[:i]
+	}
+	return raw
+}
+
 func httpsURL(raw string) string {
 	if strings.HasPrefix(raw, "//") {
 		return "https:" + raw
 	}
 	if strings.HasPrefix(raw, "http://") {
-		return "https://" + strings.TrimPrefix(raw, "http://")
+		rest := strings.TrimPrefix(raw, "http://")
+		if strings.Contains(rest, "hdslb.com") || strings.Contains(rest, "bilibili.com") {
+			return "https://" + rest
+		}
 	}
 	return raw
 }

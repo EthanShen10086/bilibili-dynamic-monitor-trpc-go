@@ -30,13 +30,20 @@ type post struct {
 }
 
 func (p post) Link() string {
+	link := ""
 	if p.Jump != "" {
 		if strings.HasPrefix(p.Jump, "//") {
-			return "https:" + p.Jump
+			link = "https:" + p.Jump
+		} else {
+			link = p.Jump
 		}
-		return p.Jump
+	} else {
+		link = "https://www.bilibili.com/opus/" + p.ID
 	}
-	return "https://www.bilibili.com/opus/" + p.ID
+	if strings.Contains(link, "space.bilibili.com") {
+		return "https://www.bilibili.com/opus/" + p.ID
+	}
+	return link
 }
 
 func (p post) When() string {
@@ -53,9 +60,10 @@ type card struct {
 	Body     string
 	Link     string
 	Images   []string
-	Footer   string
-	Button   string
-	Primary  bool
+	Footer        string
+	Button        string
+	Primary       bool
+	CompactImages bool
 }
 
 func splitLead(text string) (lead, rest string) {
@@ -80,7 +88,7 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if current.Video && fresh {
 		return buildVideoCard(name, current)
 	}
-	c := card{Link: current.Link(), Button: "查看动态", Images: current.Images}
+	c := card{Link: current.Link(), Button: "查看动态", Images: uniqueImages(current.Images), CompactImages: true}
 	if fresh {
 		c.Template = "green"
 		c.Title = "📢 " + name + " 发布了新动态"
@@ -101,6 +109,9 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 			c.Body = renderDiff(diffText(previous.Text, current.Text))
 		}
 	}
+	if strings.TrimSpace(c.Body) == "" {
+		c.Body = "（无正文）"
+	}
 	if len([]rune(c.Body)) > 3500 {
 		c.Body = string([]rune(c.Body)[:3500]) + "…"
 	}
@@ -110,26 +121,24 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if strings.Contains(current.PubLabel, "编辑") && fresh {
 		c.Footer += "（看到时已经编辑过）"
 	}
-	if !fresh {
-		c.Button = "查看当前动态"
-		c.Primary = true
-	}
 	return c
 }
 
 func buildVideoCard(name string, current post) card {
 	lead, rest := splitLead(current.Text)
 	body := escapeLark(current.Text)
-	footer := ""
 	if lead != "" {
 		body = "**" + escapeLark(lead) + "**"
-		footer = escapeLark(rest)
-	}
-	if when := current.When(); when != "" {
-		if footer != "" {
-			footer += "\n\n"
+		if rest != "" {
+			body += "\n\n" + escapeLark(rest)
 		}
-		footer += "发布时间：" + escapeLark(when)
+	}
+	if strings.TrimSpace(body) == "" {
+		body = "（无标题）"
+	}
+	footer := ""
+	if when := current.When(); when != "" {
+		footer = "发布时间：" + escapeLark(when)
 	}
 	if length := formatDuration(current.Duration); length != "" {
 		if footer != "" {
@@ -143,7 +152,7 @@ func buildVideoCard(name string, current post) card {
 		Body:     body,
 		Footer:   footer,
 		Link:     current.Link(),
-		Images:   current.Images,
+		Images:   uniqueImages(current.Images),
 		Button:   "点击观看",
 		Primary:  true,
 	}
@@ -190,5 +199,7 @@ func buildPinCard(displayName string, current post) card {
 		Title:    "📌 " + name + " 的动态有新置顶评论",
 		Body:     body,
 		Link:     current.Link(),
+		Button:   "查看动态",
+		Primary:  true,
 	}
 }

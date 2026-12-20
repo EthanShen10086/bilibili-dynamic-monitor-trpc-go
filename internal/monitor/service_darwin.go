@@ -21,12 +21,7 @@ func Service(root, action string) error {
 	case "stop":
 		return launchctl("bootout", domain()+"/"+serviceLabel)
 	case "health":
-		text, err := ReadStatusText(root)
-		if err != nil {
-			return err
-		}
-		fmt.Println(text)
-		return nil
+		return serviceHealth(root)
 	default:
 		return fmt.Errorf("用法: service install|start|stop|health")
 	}
@@ -42,6 +37,11 @@ func plistPath() string {
 }
 
 func installService(root string) error {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	root = abs
 	bin := filepath.Join(root, "dist", "monitor")
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("先在仓库根目录执行 make build")
