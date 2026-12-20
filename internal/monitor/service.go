@@ -108,8 +108,11 @@ func prepare(root string) (*app, error) {
 			a.state.LastText = prev.LastText
 			a.state.Pinned = prev.Pinned
 			a.state.LastListOK = prev.LastListOK
+			a.state.LastVideo = prev.LastVideo
+			a.state.LastDuration = prev.LastDuration
 		}
 	}
+	applyLastVideoStatus(st, &a.state)
 	a.persistLocked()
 	return a, nil
 }
@@ -220,6 +223,7 @@ func (a *app) Poll(ctx context.Context) error {
 	a.mu.Lock()
 	a.state.Tracked = n
 	if listErr == nil {
+		newest = enrichPostFromStore(a.Store, newest)
 		a.state.Author = author
 		a.state.CardName = a.Config.Name(author)
 		a.state.LastOpus = newest.ID
@@ -234,6 +238,8 @@ func (a *app) Poll(ctx context.Context) error {
 		if a.state.LastText == "" {
 			a.state.LastText = newest.Text
 		}
+	} else {
+		applyLastVideoStatus(a.Store, &a.state)
 	}
 	a.mu.Unlock()
 	if err := a.flush(ctx); err != nil {

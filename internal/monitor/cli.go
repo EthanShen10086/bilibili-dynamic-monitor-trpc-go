@@ -218,7 +218,7 @@ func ReadStatusText(root string) (string, error) {
 		pid = strconv.Itoa(s.PID)
 	}
 	lastLine := s.LastText
-	if s.LastVideo && s.LastDuration != "" {
+	if s.LastDuration != "" {
 		lastLine += "（视频时长 " + s.LastDuration + "）"
 	}
 	return fmt.Sprintf("运行中：%s\n进程 PID：%s\n卡片标题：%s\nB站昵称：%s\n跟踪：%d\n待发送：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n配图上传：%s\n最近成功拉到列表：%s\n当前等待：%d 秒\n下次大约：%s\n最近错误：%s\n更新时间：%s",

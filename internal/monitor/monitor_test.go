@@ -718,7 +718,7 @@ func TestEmptySpaceFeedIsNotASuccessfulPoll(t *testing.T) {
 	if err := st.SetMeta("bootstrapped", "1"); err != nil {
 		t.Fatal(err)
 	}
-	known := post{ID: "1283927035171831824", Author: "史诗级韭菜", Summary: "【直播回放】每周聊聊天 2026年12月20日19点场", Text: "【直播回放】每周聊聊天 2026年12月20日19点场", PubTS: 1797775958, Ready: true}
+	known := post{ID: "1283927035171831824", Author: "史诗级韭菜", Summary: "【直播回放】每周聊聊天 2026年12月20日19点场", Text: "【直播回放】每周聊聊天 2026年12月20日19点场", PubTS: 1797775958, Video: true, Duration: 8731, Ready: true}
 	if err := st.Save(row{post: known, Hash: fingerprint(known), NotifiedHash: fingerprint(known), Delivered: true, DetailAt: time.Unix(1797775958, 0)}); err != nil {
 		t.Fatal(err)
 	}
@@ -736,6 +736,9 @@ func TestEmptySpaceFeedIsNotASuccessfulPoll(t *testing.T) {
 	app.note(err, 2*time.Minute)
 	if app.state.LastOpus != known.ID || app.state.LastText != known.Summary || app.state.Pinned != "最终的投资" {
 		t.Fatalf("lost last known %+v", app.state)
+	}
+	if !app.state.LastVideo || app.state.LastDuration != "2:25:31" {
+		t.Fatalf("video duration %+v", app.state)
 	}
 	if app.state.LastError != err.Error() {
 		t.Fatalf("status %q", app.state.LastError)
