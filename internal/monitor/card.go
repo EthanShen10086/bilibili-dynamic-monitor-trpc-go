@@ -14,8 +14,9 @@ type post struct {
 	Text        string
 	Images      []string
 	Summary     string
-	Video       bool
-	Duration    int
+	Video        bool
+	Duration     int
+	DurationText string
 	CommentType int
 	CommentID   string
 	Pinned      bool
@@ -140,7 +141,7 @@ func buildVideoCard(name string, current post) card {
 	if when := current.When(); when != "" {
 		footer = "发布时间：" + escapeLark(when)
 	}
-	if length := formatDuration(current.Duration); length != "" {
+	if length := videoDurationLabel(current); length != "" {
 		if footer != "" {
 			footer += "\n"
 		}
@@ -156,6 +157,20 @@ func buildVideoCard(name string, current post) card {
 		Button:   "点击观看",
 		Primary:  true,
 	}
+}
+
+func videoDurationLabel(p post) string {
+	if label := formatDuration(p.Duration); label != "" {
+		return label
+	}
+	text := strings.TrimSpace(p.DurationText)
+	if text == "" {
+		return ""
+	}
+	if sec := archiveSeconds(0, text); sec > 0 {
+		return formatDuration(sec)
+	}
+	return text
 }
 
 func formatDuration(sec int) string {

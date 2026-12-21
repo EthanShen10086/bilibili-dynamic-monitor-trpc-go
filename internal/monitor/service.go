@@ -29,7 +29,13 @@ type Status struct {
 	ImageUpload bool      `json:"image_upload_configured"`
 	Interval    int       `json:"interval_seconds"`
 	WaitSeconds int       `json:"wait_seconds"`
-	NextPollAt  time.Time `json:"next_poll_at"`
+	NextPollAt    time.Time `json:"next_poll_at"`
+	PID           int       `json:"pid"`
+	Running       bool      `json:"running"`
+	LastVideo     bool      `json:"last_video"`
+	LastDuration     string    `json:"last_duration,omitempty"`
+	EmptyListStreak  int       `json:"empty_list_streak,omitempty"`
+	EmptyListSince   time.Time `json:"empty_list_since,omitempty"`
 }
 
 type app struct {
@@ -75,7 +81,7 @@ func prepare(root string) (*app, error) {
 	a := &app{
 		Config: cfg,
 		Store:  st,
-		Source: newBiliClient(buvid),
+		Source: newBiliClient(buvid, cfg.SessData),
 		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret},
 		Now:    time.Now,
 		Delay:  200 * time.Millisecond,
@@ -90,6 +96,8 @@ func prepare(root string) (*app, error) {
 		ImageUpload: cfg.AppID != "" && cfg.AppSecret != "",
 		Interval:    int(cfg.Interval / time.Second),
 		WaitSeconds: int(cfg.Interval / time.Second),
+		PID:         os.Getpid(),
+		Running:     true,
 	}
 	if n, err := st.Pending(); err == nil {
 		a.state.Pending = n
@@ -102,8 +110,11 @@ func prepare(root string) (*app, error) {
 			a.state.LastText = prev.LastText
 			a.state.Pinned = prev.Pinned
 			a.state.LastListOK = prev.LastListOK
+			a.state.LastVideo = prev.LastVideo
+			a.state.LastDuration = prev.LastDuration
 		}
 	}
+	applyLastVideoStatus(st, &a.state)
 	a.persistLocked()
 	return a, nil
 }
@@ -130,19 +141,7 @@ func (a *app) Loop(ctx context.Context) error {
 }
 
 func (a *app) nextWait(err error, wait time.Duration) time.Duration {
-	if err != nil {
-		if be, ok := err.(*biliError); ok && be.Retry {
-			if wait < a.Config.Interval {
-				wait = a.Config.Interval
-			}
-			wait *= 2
-			if wait > 15*time.Minute {
-				wait = 15 * time.Minute
-			}
-			return wait
-		}
-	}
-	return a.Config.Interval
+	return nextBackoffWait(a.Config.Interval, err, wait)
 }
 
 func (a *app) Poll(ctx context.Context) error {
@@ -150,6 +149,15 @@ func (a *app) Poll(ctx context.Context) error {
 		return err
 	}
 	items, listErr := a.Source.List(ctx, a.Config.Mid)
+	if listErr != nil {
+		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(listErr)})
+		if be, ok := listErr.(*biliError); ok && be.Kind == "empty_feed" {
+			a.bumpEmptyListStreak()
+		}
+	} else {
+		a.clearEmptyListStreak()
+		Event(a.Config.Root, "list_ok", map[string]any{"count": len(items)})
+	}
 	boot, err := a.Store.Meta("bootstrapped")
 	if err != nil {
 		return err
@@ -209,21 +217,54 @@ func (a *app) Poll(ctx context.Context) error {
 	a.mu.Lock()
 	a.state.Tracked = n
 	if listErr == nil {
+		newest = enrichPostFromStore(a.Store, newest)
 		a.state.Author = author
 		a.state.CardName = a.Config.Name(author)
 		a.state.LastOpus = newest.ID
 		a.state.LastText = newest.Summary
 		a.state.Pinned = pinned
 		a.state.LastListOK = a.now()
+		a.state.LastVideo = newest.Video
+		a.state.LastDuration = ""
+		if newest.Video {
+			a.state.LastDuration = videoDurationLabel(newest)
+		}
 		if a.state.LastText == "" {
 			a.state.LastText = newest.Text
 		}
+	} else {
+		applyLastVideoStatus(a.Store, &a.state)
 	}
 	a.mu.Unlock()
 	if err := a.flush(ctx); err != nil {
 		return err
 	}
 	return pollErr
+}
+
+func (a *app) bumpEmptyListStreak() {
+	a.mu.Lock()
+	if a.state.EmptyListStreak == 0 {
+		a.state.EmptyListSince = a.now()
+	}
+	a.state.EmptyListStreak++
+	streak := a.state.EmptyListStreak
+	since := a.state.EmptyListSince
+	logStreak := streak == 1 || streak%10 == 0
+	a.mu.Unlock()
+	if logStreak {
+		Event(a.Config.Root, "empty_list_streak", map[string]any{
+			"streak": streak,
+			"since":  since.UTC().Format(time.RFC3339),
+		})
+	}
+}
+
+func (a *app) clearEmptyListStreak() {
+	a.mu.Lock()
+	a.state.EmptyListStreak = 0
+	a.state.EmptyListSince = time.Time{}
+	a.mu.Unlock()
 }
 
 func (a *app) keepOldOnce() error {
@@ -243,7 +284,7 @@ func (a *app) releaseRecent(context.Context) error {
 		return err
 	}
 	for _, item := range pending {
-		if err := a.Store.Enqueue("new", item, post{}); err != nil {
+		if err := a.enqueue("new", item, post{}); err != nil {
 			return err
 		}
 	}
@@ -257,39 +298,56 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	}
 	if ok {
 		filled := false
+		syncNotifiedHash := false
 		if known.PubTS == 0 && item.PubTS > 0 {
 			known.PubTS = item.PubTS
 			if strings.TrimSpace(item.PubLabel) != "" {
 				known.PubLabel = item.PubLabel
 			}
 			filled = true
+			syncNotifiedHash = true
+		} else if known.PubTS > 0 && strings.TrimSpace(item.PubLabel) != "" && item.PubLabel != known.PubLabel {
+			known.PubLabel = item.PubLabel
+			filled = true
 		}
 		if item.Video {
 			if !known.Video {
 				known.Video = true
 				filled = true
+				syncNotifiedHash = true
 			}
 			if known.Duration == 0 && item.Duration > 0 {
 				known.Duration = item.Duration
+				filled = true
+				syncNotifiedHash = true
+			}
+			if known.DurationText == "" && strings.TrimSpace(item.DurationText) != "" {
+				known.DurationText = strings.TrimSpace(item.DurationText)
 				filled = true
 			}
 		}
 		if known.Jump == "" && item.Jump != "" {
 			known.Jump = item.Jump
 			filled = true
+			syncNotifiedHash = true
 		}
 		if item.Video && item.Jump != "" && known.Jump != item.Jump && strings.Contains(item.Jump, "/video/") {
 			known.Jump = item.Jump
 			filled = true
+			syncNotifiedHash = true
 		}
 		if merged := mergeImages(known.Images, item.Images); len(merged) != len(known.Images) {
 			known.Images = merged
 			filled = true
+			syncNotifiedHash = true
 		}
 		if filled {
-			known.Hash = fingerprint(known.post)
-			if known.NotifiedHash != "" {
-				known.NotifiedHash = known.Hash
+			newHash := fingerprint(known.post)
+			if newHash != known.Hash {
+				known.Hash = newHash
+				if syncNotifiedHash && known.NotifiedHash != "" {
+					known.NotifiedHash = newHash
+				}
 			}
 			if err := a.Store.Save(known); err != nil {
 				return post{}, err
@@ -297,7 +355,7 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		}
 	}
 	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
-	unchanged := ok && known.Hash == known.NotifiedHash && item.Summary != "" && item.Summary == known.Summary
+	unchanged := listSummaryUnchanged(ok, known, item)
 	pinDue := index < a.Config.PinCheckCount && known.CommentID != "" && a.now().Sub(known.PinChecked) >= a.Config.DetailRefreshEvery
 	if unchanged && !refresh && !pinDue {
 		return known.post, nil
@@ -329,6 +387,12 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		}
 	}
 	current.Pinned = item.Pinned
+	if item.PubTS > 0 {
+		current.PubTS = item.PubTS
+	}
+	if strings.TrimSpace(item.PubLabel) != "" {
+		current.PubLabel = item.PubLabel
+	}
 	if item.Jump != "" {
 		current.Jump = item.Jump
 	}
@@ -399,18 +463,18 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 		if err := a.Store.Save(saved); err != nil {
 			return post{}, err
 		}
-		if err := a.Store.Enqueue("new", current, post{}); err != nil {
+		if err := a.enqueue("new", current, post{}); err != nil {
 			return post{}, err
 		}
 		if current.PinRPID != "" {
-			return current, a.Store.Enqueue("pin", current, post{})
+			return current, a.enqueue("pin", current, post{})
 		}
 		return current, nil
 	}
 	saved.NotifiedHash = known.NotifiedHash
 	saved.PinNotified = known.PinNotified
 	saved.Delivered = known.Delivered
-	textChanged := hash != known.Hash
+	textChanged := contentChanged(current, known.post)
 	pinChanged := current.PinRPID != "" && current.PinRPID != known.PinNotified
 	if !textChanged && !pinChanged {
 		return current, a.Store.Save(saved)
@@ -423,12 +487,12 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 		if known.NotifiedHash == "" {
 			kind = "new"
 		}
-		if err := a.Store.Enqueue(kind, current, known.post); err != nil {
+		if err := a.enqueue(kind, current, known.post); err != nil {
 			return post{}, err
 		}
 	}
 	if pinChanged && !first {
-		if err := a.Store.Enqueue("pin", current, post{}); err != nil {
+		if err := a.enqueue("pin", current, post{}); err != nil {
 			return post{}, err
 		}
 	}
@@ -454,12 +518,26 @@ func (a *app) flush(ctx context.Context) error {
 			note = buildCard(a.Config.Name(j.Current.Author), j.Kind == "new", j.Current, j.Previous)
 		}
 		if err := a.Send.Send(ctx, note); err != nil {
+			Event(a.Config.Root, "send_failed", map[string]any{
+				"opus_id": j.Current.ID,
+				"kind":    j.Kind,
+				"reason":  safeLogReason(err),
+			})
 			return err
 		}
+		Event(a.Config.Root, "send_ok", map[string]any{"opus_id": j.Current.ID, "kind": j.Kind})
 		if err := a.Store.Ack(j.Current.ID, j.Kind, fingerprint(j.Current), j.Current.PinRPID); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (a *app) enqueue(kind string, current, previous post) error {
+	if err := a.Store.Enqueue(kind, current, previous); err != nil {
+		return err
+	}
+	Event(a.Config.Root, "card_queued", map[string]any{"opus_id": current.ID, "kind": kind})
 	return nil
 }
 
@@ -535,6 +613,15 @@ func (r *Runner) Close() error { return r.Store.Close() }
 func (r *Runner) Loop(ctx context.Context) error { return r.app.Loop(ctx) }
 
 func (r *Runner) Snapshot() Status { return r.snapshot() }
+
+// MarkStopped clears the running flag in persisted status when the worker exits.
+func (r *Runner) MarkStopped() {
+	r.mu.Lock()
+	r.state.Running = false
+	r.state.PID = 0
+	r.persistLocked()
+	r.mu.Unlock()
+}
 
 func (s Status) Live(now time.Time) bool {
 	return !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < s.liveWindow()

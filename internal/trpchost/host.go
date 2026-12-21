@@ -29,6 +29,7 @@ func Run(ctx context.Context, root string) error {
 		return err
 	}
 	defer app.Close()
+	defer app.MarkStopped()
 	cfg, err := load(root)
 	if err != nil {
 		return err

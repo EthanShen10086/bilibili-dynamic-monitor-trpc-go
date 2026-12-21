@@ -17,9 +17,9 @@ func Service(root, action string) error {
 	case "install":
 		return installService(root)
 	case "start":
-		return launchctl("kickstart", "-k", domain()+"/"+serviceLabel)
+		return startService()
 	case "stop":
-		return launchctl("bootout", domain()+"/"+serviceLabel)
+		return stopService()
 	case "health":
 		return serviceHealth(root)
 	default:
@@ -34,6 +34,28 @@ func domain() string {
 func plistPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist")
+}
+
+func startService() error {
+	target := launchServiceTarget()
+	if err := launchctl("enable", target); err != nil {
+		return err
+	}
+	if serviceLoaded() {
+		return launchctl("kickstart", "-k", target)
+	}
+	return launchctl("bootstrap", domain(), plistPath())
+}
+
+func stopService() error {
+	target := launchServiceTarget()
+	if err := launchctl("disable", target); err != nil {
+		return err
+	}
+	if serviceLoaded() {
+		return launchctl("bootout", target)
+	}
+	return nil
 }
 
 func installService(root string) error {
@@ -76,8 +98,13 @@ func installService(root string) error {
 	if err := os.WriteFile(plistPath(), []byte(plist), 0o644); err != nil {
 		return err
 	}
-	_ = launchctl("bootout", domain()+"/"+serviceLabel)
+	if serviceLoaded() {
+		_ = launchctl("bootout", launchServiceTarget())
+	}
 	if err := launchctl("bootstrap", domain(), plistPath()); err != nil {
+		return err
+	}
+	if err := launchctl("enable", launchServiceTarget()); err != nil {
 		return err
 	}
 	fmt.Println("已安装并启动。状态: ./bin/monitor service health")
