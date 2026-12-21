@@ -33,7 +33,9 @@ type Status struct {
 	PID           int       `json:"pid"`
 	Running       bool      `json:"running"`
 	LastVideo     bool      `json:"last_video"`
-	LastDuration  string    `json:"last_duration,omitempty"`
+	LastDuration     string    `json:"last_duration,omitempty"`
+	EmptyListStreak  int       `json:"empty_list_streak,omitempty"`
+	EmptyListSince   time.Time `json:"empty_list_since,omitempty"`
 }
 
 type app struct {
@@ -79,7 +81,7 @@ func prepare(root string) (*app, error) {
 	a := &app{
 		Config: cfg,
 		Store:  st,
-		Source: newBiliClient(buvid),
+		Source: newBiliClient(buvid, cfg.SessData),
 		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret},
 		Now:    time.Now,
 		Delay:  200 * time.Millisecond,
@@ -139,19 +141,7 @@ func (a *app) Loop(ctx context.Context) error {
 }
 
 func (a *app) nextWait(err error, wait time.Duration) time.Duration {
-	if err != nil {
-		if be, ok := err.(*biliError); ok && be.Retry {
-			if wait < a.Config.Interval {
-				wait = a.Config.Interval
-			}
-			wait *= 2
-			if wait > 15*time.Minute {
-				wait = 15 * time.Minute
-			}
-			return wait
-		}
-	}
-	return a.Config.Interval
+	return nextBackoffWait(a.Config.Interval, err, wait)
 }
 
 func (a *app) Poll(ctx context.Context) error {
@@ -161,7 +151,11 @@ func (a *app) Poll(ctx context.Context) error {
 	items, listErr := a.Source.List(ctx, a.Config.Mid)
 	if listErr != nil {
 		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(listErr)})
+		if be, ok := listErr.(*biliError); ok && be.Kind == "empty_feed" {
+			a.bumpEmptyListStreak()
+		}
 	} else {
+		a.clearEmptyListStreak()
 		Event(a.Config.Root, "list_ok", map[string]any{"count": len(items)})
 	}
 	boot, err := a.Store.Meta("bootstrapped")
@@ -246,6 +240,31 @@ func (a *app) Poll(ctx context.Context) error {
 		return err
 	}
 	return pollErr
+}
+
+func (a *app) bumpEmptyListStreak() {
+	a.mu.Lock()
+	if a.state.EmptyListStreak == 0 {
+		a.state.EmptyListSince = a.now()
+	}
+	a.state.EmptyListStreak++
+	streak := a.state.EmptyListStreak
+	since := a.state.EmptyListSince
+	logStreak := streak == 1 || streak%10 == 0
+	a.mu.Unlock()
+	if logStreak {
+		Event(a.Config.Root, "empty_list_streak", map[string]any{
+			"streak": streak,
+			"since":  since.UTC().Format(time.RFC3339),
+		})
+	}
+}
+
+func (a *app) clearEmptyListStreak() {
+	a.mu.Lock()
+	a.state.EmptyListStreak = 0
+	a.state.EmptyListSince = time.Time{}
+	a.mu.Unlock()
 }
 
 func (a *app) keepOldOnce() error {

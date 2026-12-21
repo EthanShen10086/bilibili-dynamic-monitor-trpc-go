@@ -24,6 +24,7 @@ type Config struct {
 	Secret             string
 	AppID              string
 	AppSecret          string
+	SessData           string
 	SQLitePath         string
 }
 
@@ -168,6 +169,7 @@ func LoadConfig(root string) (Config, error) {
 		Secret:             os.Getenv(secretEnv),
 		AppID:              strings.TrimSpace(os.Getenv("FEISHU_APP_ID")),
 		AppSecret:          strings.TrimSpace(os.Getenv("FEISHU_APP_SECRET")),
+		SessData:           strings.TrimSpace(os.Getenv("BILIBILI_SESSDATA")),
 		SQLitePath:         sqlitePath,
 	}, nil
 }

@@ -82,6 +82,7 @@ type biliError struct {
 	Code  int
 	Text  string
 	Retry bool
+	Kind  string // "empty_feed", "rate_limit", or ""
 }
 
 func (e *biliError) Error() string {
@@ -92,19 +93,21 @@ func (e *biliError) Error() string {
 }
 
 type biliClient struct {
-	HTTP   *http.Client
-	Buvid  string
-	Now    func() time.Time
-	mu     sync.Mutex
-	mixin  string
-	expiry time.Time
+	HTTP    *http.Client
+	Buvid   string
+	Sessdata string
+	Now     func() time.Time
+	mu      sync.Mutex
+	mixin   string
+	expiry  time.Time
 }
 
-func newBiliClient(buvid string) *biliClient {
+func newBiliClient(buvid, sessdata string) *biliClient {
 	return &biliClient{
-		HTTP:  &http.Client{Timeout: 15 * time.Second},
-		Buvid: buvid,
-		Now:   time.Now,
+		HTTP:     &http.Client{Timeout: 15 * time.Second},
+		Buvid:    buvid,
+		Sessdata: strings.TrimSpace(sessdata),
+		Now:      time.Now,
 	}
 }
 
@@ -198,8 +201,15 @@ func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Referer", referer)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	var cookies []string
 	if c.Buvid != "" {
-		req.Header.Set("Cookie", "buvid3="+c.Buvid+"; b_nut="+strconv.FormatInt(c.now().Unix(), 10))
+		cookies = append(cookies, "buvid3="+c.Buvid, "b_nut="+strconv.FormatInt(c.now().Unix(), 10))
+	}
+	if c.Sessdata != "" {
+		cookies = append(cookies, "SESSDATA="+c.Sessdata)
+	}
+	if len(cookies) > 0 {
+		req.Header.Set("Cookie", strings.Join(cookies, "; "))
 	}
 	client := c.HTTP
 	if client == nil {
@@ -215,10 +225,14 @@ func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool
 		return nil, &biliError{Code: -1, Text: err.Error(), Retry: true}
 	}
 	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusTooManyRequests {
-		return nil, &biliError{Code: -412, Text: "B 站暂时拒绝了请求", Retry: true}
+		return nil, &biliError{Code: -412, Text: "B 站暂时拒绝了请求", Retry: true, Kind: "rate_limit"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &biliError{Code: resp.StatusCode, Text: fmt.Sprintf("B 站 HTTP %d", resp.StatusCode), Retry: resp.StatusCode >= 500}
+		kind := ""
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusPreconditionFailed {
+			kind = "rate_limit"
+		}
+		return nil, &biliError{Code: resp.StatusCode, Text: fmt.Sprintf("B 站 HTTP %d", resp.StatusCode), Retry: resp.StatusCode >= 500, Kind: kind}
 	}
 	if !checkCode {
 		return body, nil
@@ -232,11 +246,15 @@ func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool
 	}
 	if code.Code != 0 {
 		retry := code.Code == -412 || code.Code == -352 || code.Code == -509 || code.Code == -799
+		kind := ""
+		if code.Code == -412 || code.Code == -352 || code.Code == -509 || code.Code == -799 {
+			kind = "rate_limit"
+		}
 		text := code.Message
 		if text == "" {
 			text = fmt.Sprintf("B 站返回 %d", code.Code)
 		}
-		return nil, &biliError{Code: code.Code, Text: text, Retry: retry}
+		return nil, &biliError{Code: code.Code, Text: text, Retry: retry, Kind: kind}
 	}
 	return body, nil
 }
@@ -266,14 +284,14 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 		return nil, err
 	}
 	if rawItems == 0 {
-		return nil, &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true}
+		return nil, &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true, Kind: "empty_feed"}
 	}
 	posts, err := parseSpaceFeed(body)
 	if err != nil {
 		return nil, err
 	}
 	if len(posts) == 0 {
-		return nil, &biliError{Code: -1, Text: "动态列表是空的：接口有条目但没有解析出动态", Retry: true}
+		return nil, &biliError{Code: -1, Text: "动态列表是空的：接口有条目但没有解析出动态", Retry: true, Kind: "empty_feed"}
 	}
 	return posts, nil
 }

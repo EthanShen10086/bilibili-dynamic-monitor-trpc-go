@@ -221,8 +221,16 @@ func ReadStatusText(root string) (string, error) {
 	if s.LastDuration != "" {
 		lastLine += "（视频时长 " + s.LastDuration + "）"
 	}
-	return fmt.Sprintf("运行中：%s\n进程 PID：%s\n卡片标题：%s\nB站昵称：%s\n跟踪：%d\n待发送：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n配图上传：%s\n最近成功拉到列表：%s\n当前等待：%d 秒\n下次大约：%s\n最近错误：%s\n更新时间：%s",
-		running, pid, s.CardName, s.Author, s.Tracked, s.Pending, s.Pinned, lastLine, wh, img, lastOK, wait, next, errText, s.UpdatedAt.Format(timeFormat)), nil
+	emptyList := "无"
+	if s.EmptyListStreak > 0 {
+		since := "未知"
+		if !s.EmptyListSince.IsZero() {
+			since = s.EmptyListSince.Format(timeFormat)
+		}
+		emptyList = fmt.Sprintf("连续 %d 次（自 %s）", s.EmptyListStreak, since)
+	}
+	return fmt.Sprintf("运行中：%s\n进程 PID：%s\n卡片标题：%s\nB站昵称：%s\n跟踪：%d\n待发送：%d\n置顶：%s\n最近一条非置顶：%s\n飞书：%s\n配图上传：%s\n最近成功拉到列表：%s\n空列表连续失败：%s\n当前等待：%d 秒\n下次大约：%s\n最近错误：%s\n更新时间：%s",
+		running, pid, s.CardName, s.Author, s.Tracked, s.Pending, s.Pinned, lastLine, wh, img, lastOK, emptyList, wait, next, errText, s.UpdatedAt.Format(timeFormat)), nil
 }
 
 func serviceHealth(root string) error {
