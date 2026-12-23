@@ -12,8 +12,10 @@ import (
 
 	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/transcriptpb"
 	"google.golang.org/protobuf/proto"
+	"trpc.group/trpc-go/trpc-go/client"
 	"trpc.group/trpc-go/trpc-go/codec"
 	"trpc.group/trpc-go/trpc-go/server"
+	"trpc.group/trpc-go/trpc-go/transport"
 )
 
 func TestSubmitVideoJobRequestWireFields(t *testing.T) {
@@ -52,7 +54,7 @@ func TestTRPCSubmitVideoJobTalksToMockServerWithBearer(t *testing.T) {
 	addr, stop := startMockTranscriptServer(t, mock)
 	defer stop()
 
-	cli := newTRPCTranscriptClient(Config{
+	cli := newTestTRPCTranscriptClient(Config{
 		TranscriptEnabled: true,
 		TranscriptTarget:  "ip://" + addr,
 		TranscriptTimeout: 3 * time.Second,
@@ -85,7 +87,7 @@ func TestTRPCSubmitVideoJobOmitsAuthWhenTokenEmpty(t *testing.T) {
 	addr, stop := startMockTranscriptServer(t, mock)
 	defer stop()
 
-	cli := newTRPCTranscriptClient(Config{
+	cli := newTestTRPCTranscriptClient(Config{
 		TranscriptTarget:  "ip://" + addr,
 		TranscriptTimeout: 3 * time.Second,
 	})
@@ -167,7 +169,7 @@ func TestNewVideoDynamicCallsRealTRPCSubmitVideoJob(t *testing.T) {
 	}
 	app := &app{
 		Config: cfg, Store: st, Source: src, Send: send,
-		Transcript: newTRPCTranscriptClient(cfg),
+		Transcript: newTestTRPCTranscriptClient(cfg),
 		Now:        func() time.Time { return time.Unix(1797800000, 0) },
 	}
 	if err := app.Poll(context.Background()); err != nil {
@@ -367,6 +369,8 @@ func startMockTranscriptServer(t *testing.T, impl transcriptpb.TranscriptService
 		server.WithProtocol("trpc"),
 		server.WithNetwork("tcp"),
 		server.WithAddress(addr),
+		// 测试使用 go-net，避开 tnet 在 Linux -race 下的上游数据竞争。
+		server.WithTransport(transport.DefaultServerTransport),
 	)
 	transcriptpb.RegisterTranscriptService(svc, impl)
 	errCh := make(chan error, 1)
@@ -415,4 +419,27 @@ func TestLoadConfigReadsTranscriptTargetFromEnv(t *testing.T) {
 	if !cfg.TranscriptEnabled || cfg.TranscriptTarget != "ip://transcript-monitor:19049" || cfg.TranscriptToken != "abc" {
 		t.Fatalf("%+v", cfg)
 	}
+}
+
+// newTestTRPCTranscriptClient 复用生产客户端的构造逻辑，只把传输换成 go-net。
+// Linux 上 tnet 在 -race 下会报告上游自身的数据竞争；生产环境仍使用默认的 tnet。
+func newTestTRPCTranscriptClient(cfg Config) *trpcTranscriptClient {
+	c := newTRPCTranscriptClient(cfg)
+	target := strings.TrimSpace(cfg.TranscriptTarget)
+	if target == "" {
+		target = defaultTranscriptTarget
+	}
+	opts := []client.Option{
+		client.WithTarget(target),
+		client.WithProtocol("trpc"),
+		client.WithNetwork("tcp"),
+		client.WithTimeout(c.timeout),
+		client.WithServiceName(transcriptpb.TranscriptServiceName),
+		client.WithTransport(transport.DefaultClientTransport),
+	}
+	if token := strings.TrimSpace(cfg.TranscriptToken); token != "" {
+		opts = append(opts, client.WithMetaData("authorization", []byte("Bearer "+token)))
+	}
+	c.proxy = transcriptpb.NewTranscriptServiceClientProxy(opts...)
+	return c
 }
