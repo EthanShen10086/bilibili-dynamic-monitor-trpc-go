@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package trpc.transcript.v1;
+
+option go_package = "github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/transcriptpb;transcriptpb";
+
+// TranscriptService is the decoupled transcription microservice contract.
+// Field numbers for SubmitVideoJobRequest and JobResponse match the published
+// proto exactly so this monitor can call the remote service over native tRPC.
+service TranscriptService {
+  rpc StartLiveJob(StartLiveJobRequest) returns (JobResponse);
+  rpc StopLiveJob(StopLiveJobRequest) returns (JobResponse);
+  rpc SubmitVideoJob(SubmitVideoJobRequest) returns (JobResponse);
+  rpc SubmitFileJob(SubmitFileJobRequest) returns (JobResponse);
+  rpc GetJob(GetJobRequest) returns (JobResponse);
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+}
+
+message SubmitVideoJobRequest {
+  string bvid = 1;
+  string title = 2;
+  string display_name = 3;
+  string publish_time = 4;
+  string source_event_id = 5;
+}
+
+message JobResponse {
+  bool ok = 1;
+  bool created = 2;
+  string error = 3;
+  Job job = 4;
+}
+
+// Remaining request/response types are declared so the generated client stub
+// covers the full service. Unknown fields from the remote Job payload are kept
+// as protobuf unknown fields and do not affect SubmitVideoJob wire format.
+message StartLiveJobRequest {}
+message StopLiveJobRequest {}
+message SubmitFileJobRequest {}
+message GetJobRequest {}
+message ListJobsRequest {}
+message ListJobsResponse {
+  bool ok = 1;
+  string error = 2;
+  repeated Job jobs = 3;
+}
+message Job {}

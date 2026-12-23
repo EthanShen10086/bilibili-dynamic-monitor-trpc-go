@@ -7,27 +7,28 @@ import (
 )
 
 type post struct {
-	ID          string
-	Author      string
-	PubTS       int64
-	PubLabel    string
-	Text        string
-	Images      []string
-	Summary     string
+	ID           string
+	Author       string
+	PubTS        int64
+	PubLabel     string
+	Text         string
+	Images       []string
+	Summary      string
 	Video        bool
+	Bvid         string
 	Duration     int
 	DurationText string
-	CommentType int
-	CommentID   string
-	Pinned      bool
-	Jump        string
-	Ready       bool
-	PinRPID     string
-	PinUser     string
-	PinText     string
-	PinLikes    int
-	PinReplies  int
-	PinAt       int64
+	CommentType  int
+	CommentID    string
+	Pinned       bool
+	Jump         string
+	Ready        bool
+	PinRPID      string
+	PinUser      string
+	PinText      string
+	PinLikes     int
+	PinReplies   int
+	PinAt        int64
 }
 
 func (p post) Link() string {
@@ -56,11 +57,11 @@ func (p post) When() string {
 }
 
 type card struct {
-	Template string
-	Title    string
-	Body     string
-	Link     string
-	Images   []string
+	Template      string
+	Title         string
+	Body          string
+	Link          string
+	Images        []string
 	Footer        string
 	Button        string
 	Primary       bool

@@ -19,3 +19,8 @@ notification:
     secret_env: FEISHU_WEBHOOK_SECRET
 state:
   sqlite: var/state.db
+# 可选。默认关闭，不影响现有飞书动态/视频卡片。打开后，新视频会通过 tRPC 提交到独立转写服务。
+transcript:
+  enabled: false
+  target: "ip://127.0.0.1:19049"
+  timeout_seconds: 15

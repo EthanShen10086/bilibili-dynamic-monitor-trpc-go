@@ -13,38 +13,39 @@ import (
 
 // Status is the process health snapshot served by tRPC-Go.
 type Status struct {
-	UpdatedAt   time.Time `json:"updated_at"`
-	Mid         int64     `json:"mid"`
-	Author      string    `json:"author"`
-	CardName    string    `json:"card_name"`
-	LastPoll    time.Time `json:"last_poll"`
-	LastListOK  time.Time `json:"last_list_ok"`
-	LastError   string    `json:"last_error"`
-	Tracked     int       `json:"tracked"`
-	Pending     int       `json:"pending"`
-	LastOpus    string    `json:"last_opus"`
-	LastText    string    `json:"last_text"`
-	Pinned      string    `json:"pinned"`
-	Webhook     bool      `json:"webhook_configured"`
-	ImageUpload bool      `json:"image_upload_configured"`
-	Interval    int       `json:"interval_seconds"`
-	WaitSeconds int       `json:"wait_seconds"`
-	NextPollAt    time.Time `json:"next_poll_at"`
-	PID           int       `json:"pid"`
-	Running       bool      `json:"running"`
-	LastVideo     bool      `json:"last_video"`
-	LastDuration     string    `json:"last_duration,omitempty"`
-	EmptyListStreak  int       `json:"empty_list_streak,omitempty"`
-	EmptyListSince   time.Time `json:"empty_list_since,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	Mid             int64     `json:"mid"`
+	Author          string    `json:"author"`
+	CardName        string    `json:"card_name"`
+	LastPoll        time.Time `json:"last_poll"`
+	LastListOK      time.Time `json:"last_list_ok"`
+	LastError       string    `json:"last_error"`
+	Tracked         int       `json:"tracked"`
+	Pending         int       `json:"pending"`
+	LastOpus        string    `json:"last_opus"`
+	LastText        string    `json:"last_text"`
+	Pinned          string    `json:"pinned"`
+	Webhook         bool      `json:"webhook_configured"`
+	ImageUpload     bool      `json:"image_upload_configured"`
+	Interval        int       `json:"interval_seconds"`
+	WaitSeconds     int       `json:"wait_seconds"`
+	NextPollAt      time.Time `json:"next_poll_at"`
+	PID             int       `json:"pid"`
+	Running         bool      `json:"running"`
+	LastVideo       bool      `json:"last_video"`
+	LastDuration    string    `json:"last_duration,omitempty"`
+	EmptyListStreak int       `json:"empty_list_streak,omitempty"`
+	EmptyListSince  time.Time `json:"empty_list_since,omitempty"`
 }
 
 type app struct {
-	Config Config
-	Store  *store
-	Source source
-	Send   sender
-	Now    func() time.Time
-	Delay  time.Duration
+	Config     Config
+	Store      *store
+	Source     source
+	Send       sender
+	Transcript transcriptSubmitter
+	Now        func() time.Time
+	Delay      time.Duration
 
 	mu    sync.Mutex
 	state Status
@@ -85,6 +86,9 @@ func prepare(root string) (*app, error) {
 		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret},
 		Now:    time.Now,
 		Delay:  200 * time.Millisecond,
+	}
+	if cfg.TranscriptEnabled {
+		a.Transcript = newTRPCTranscriptClient(cfg)
 	}
 	n, _ := st.Count()
 	a.state = Status{
@@ -316,6 +320,12 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 				filled = true
 				syncNotifiedHash = true
 			}
+			if known.Bvid == "" {
+				if bvid := videoBVID(item); bvid != "" {
+					known.Bvid = bvid
+					filled = true
+				}
+			}
 			if known.Duration == 0 && item.Duration > 0 {
 				known.Duration = item.Duration
 				filled = true
@@ -385,6 +395,15 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		if current.Duration == 0 {
 			current.Duration = item.Duration
 		}
+		if current.Bvid == "" {
+			current.Bvid = item.Bvid
+		}
+	}
+	if current.Bvid == "" {
+		current.Bvid = bvidFromLink(current.Jump)
+	}
+	if current.Bvid == "" {
+		current.Bvid = item.Bvid
 	}
 	current.Pinned = item.Pinned
 	if item.PubTS > 0 {
@@ -538,6 +557,9 @@ func (a *app) enqueue(kind string, current, previous post) error {
 		return err
 	}
 	Event(a.Config.Root, "card_queued", map[string]any{"opus_id": current.ID, "kind": kind})
+	if kind == "new" {
+		a.maybeSubmitTranscript(current)
+	}
 	return nil
 }
 
