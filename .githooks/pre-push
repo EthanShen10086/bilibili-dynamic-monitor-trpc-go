@@ -28,7 +28,7 @@ secret_guard() {
   for f in "$@"; do
     base=$(basename "$f")
     case "$base" in
-      .env|.env.*)
+      (.env|.env.*)
         if [ "$base" != ".env.example" ]; then
           echo "[secret-guard] 禁止提交环境变量文件: $f" >&2
           fail=1
@@ -36,7 +36,7 @@ secret_guard() {
         ;;
     esac
     case "$f" in
-      var/*|dist/*)
+      (var/*|dist/*)
         echo "[secret-guard] 禁止提交运行数据/构建产物: $f" >&2
         fail=1
         ;;
@@ -86,8 +86,18 @@ bad=$(printf '%s\n' "$refs" | while read -r local_ref local_sha remote_ref remot
   fi
   for f in $files; do
     b=$(basename "$f")
-    case "$b" in .env|.env.*) [ "$b" != ".env.example" ] && echo "[secret-guard] 待推送提交包含 $f" ;; esac
-    case "$f" in var/*|dist/*) echo "[secret-guard] 待推送提交包含 $f" ;; esac
+    case "$b" in
+      (.env|.env.*)
+        if [ "$b" != ".env.example" ]; then
+          echo "[secret-guard] 待推送提交包含 $f"
+        fi
+        ;;
+    esac
+    case "$f" in
+      (var/*|dist/*)
+        echo "[secret-guard] 待推送提交包含 $f"
+        ;;
+    esac
   done
   leaks=$(printf '%s\n' "$added" | grep -E '(FEISHU_APP_SECRET|FEISHU_TRANSCRIPT_WEBHOOK_SECRET|FEISHU_WEBHOOK_SECRET|TRANSCRIPT_API_TOKEN|LLM_API_KEY|CLOUD_ASR_API_KEY)["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?[^"'"'"'[:space:]#$<{]+'  | grep -viE "[=:][[:space:]]*[\"']?[^[:space:]\"']*(secret|example|fake|dummy|sample|placeholder|token-[0-9]|hook-test)" | grep -vE '[=:][[:space:]]*["'"'"']?%' | grep -vE '[=:][[:space:]]*["'"'"']?(your|example|placeholder|changeme|xxx|<|\$)')
   [ -n "$leaks" ] && echo "[secret-guard] 待推送提交里有疑似明文密钥赋值"
