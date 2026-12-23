@@ -114,3 +114,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/monitor-linux-amd64 ./cmd
 - 发送失败会留在本地队列里，下次轮询继续发，不会把同一条记成已经通知。
 - 凭证只在 `.env`，权限必须不宽于 `600`。仓库里没有 Webhook。
 - 同一数据目录同时只能有一个发送进程。日志按 2 MiB 轮转，保留 3 个备份。
+
+## 可选：把新视频交给转写服务
+
+飞书卡片链路默认不变。要在发现新投稿视频时，用原生 tRPC 调用独立服务 `trpc.transcript.v1.TranscriptService` 的 `SubmitVideoJob`：
+
+1. 把 `config.yaml` 里 `transcript.enabled` 改成 `true`。`target` 默认 `ip://127.0.0.1:19049`，超时 15 秒。
+2. 如需鉴权，在 `.env` 写入 `TRANSCRIPT_API_TOKEN`。请求会带 `authorization: Bearer <token>`；token 为空则不带该 metadata。
+3. Docker 里可把目标改成转写容器，例如环境变量 `TRANSCRIPT_TARGET=ip://transcript-monitor:19049`。
+4. 重新 `make build` 并启动。转写调用在后台进行：失败只记 `var/events.log`，不会挡住飞书发送，也不会改 SQLite 待发队列。
+
+未打开 `transcript.enabled` 时，行为和现在完全一样。

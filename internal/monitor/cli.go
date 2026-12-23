@@ -26,6 +26,11 @@ func CheckConfig(ctx context.Context, root string, probe bool) error {
 	} else {
 		fmt.Println("配图：应用凭证已配置，发送时会把图片上传成可预览的 image_key。")
 	}
+	if !cfg.TranscriptEnabled {
+		fmt.Println("转写：未启用。新视频仍只发飞书卡片。")
+	} else {
+		fmt.Printf("转写：已启用，目标 %s，超时 %s。\n", cfg.TranscriptTarget, cfg.TranscriptTimeout)
+	}
 	if !probe {
 		return nil
 	}
@@ -132,6 +137,9 @@ func catchup(ctx context.Context, root string, limit int, force bool) error {
 			current.Video = true
 			if current.Duration == 0 {
 				current.Duration = items[i].Duration
+			}
+			if current.Bvid == "" {
+				current.Bvid = items[i].Bvid
 			}
 		}
 		current.Images = mergeImages(current.Images, items[i].Images)

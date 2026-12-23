@@ -26,6 +26,10 @@ type Config struct {
 	AppSecret          string
 	SessData           string
 	SQLitePath         string
+	TranscriptEnabled  bool
+	TranscriptTarget   string
+	TranscriptTimeout  time.Duration
+	TranscriptToken    string
 }
 
 type fileConfig struct {
@@ -49,6 +53,11 @@ type fileConfig struct {
 	State struct {
 		SQLite string `yaml:"sqlite"`
 	} `yaml:"state"`
+	Transcript struct {
+		Enabled        bool   `yaml:"enabled"`
+		Target         string `yaml:"target"`
+		TimeoutSeconds int    `yaml:"timeout_seconds"`
+	} `yaml:"transcript"`
 }
 
 func checkEnvPerm(root string) error {
@@ -155,6 +164,20 @@ func LoadConfig(root string) (Config, error) {
 	if webhook != "" && !strings.HasPrefix(webhook, "https://open.feishu.cn/open-apis/bot/v2/hook/") {
 		return Config{}, fmt.Errorf("飞书 Webhook 地址不正确")
 	}
+	transcriptTarget := strings.TrimSpace(f.Transcript.Target)
+	if envTarget := strings.TrimSpace(os.Getenv("TRANSCRIPT_TARGET")); envTarget != "" {
+		transcriptTarget = envTarget
+	}
+	if transcriptTarget == "" {
+		transcriptTarget = "ip://127.0.0.1:19049"
+	}
+	timeoutSec := f.Transcript.TimeoutSeconds
+	if timeoutSec == 0 {
+		timeoutSec = 15
+	}
+	if timeoutSec < 1 {
+		return Config{}, fmt.Errorf("transcript.timeout_seconds 不能小于 1")
+	}
 	return Config{
 		Root:               root,
 		Mid:                f.Bilibili.Mid,
@@ -171,6 +194,10 @@ func LoadConfig(root string) (Config, error) {
 		AppSecret:          strings.TrimSpace(os.Getenv("FEISHU_APP_SECRET")),
 		SessData:           strings.TrimSpace(os.Getenv("BILIBILI_SESSDATA")),
 		SQLitePath:         sqlitePath,
+		TranscriptEnabled:  f.Transcript.Enabled,
+		TranscriptTarget:   transcriptTarget,
+		TranscriptTimeout:  time.Duration(timeoutSec) * time.Second,
+		TranscriptToken:    strings.TrimSpace(os.Getenv("TRANSCRIPT_API_TOKEN")),
 	}, nil
 }
 

@@ -93,13 +93,13 @@ func (e *biliError) Error() string {
 }
 
 type biliClient struct {
-	HTTP    *http.Client
-	Buvid   string
+	HTTP     *http.Client
+	Buvid    string
 	Sessdata string
-	Now     func() time.Time
-	mu      sync.Mutex
-	mixin   string
-	expiry  time.Time
+	Now      func() time.Time
+	mu       sync.Mutex
+	mixin    string
+	expiry   time.Time
 }
 
 func newBiliClient(buvid, sessdata string) *biliClient {
@@ -417,14 +417,18 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 			summary = strings.TrimSpace(summary[:i])
 		}
 		video := item.Type == "DYNAMIC_TYPE_AV" || item.Modules.Dynamic.Major.Type == "MAJOR_TYPE_ARCHIVE"
+		bvid := strings.TrimSpace(archive.Bvid)
 		if video {
 			if archive.JumpURL != "" {
 				jump = archive.JumpURL
-			} else if archive.Bvid != "" {
-				jump = "https://www.bilibili.com/video/" + archive.Bvid
+			} else if bvid != "" {
+				jump = "https://www.bilibili.com/video/" + bvid
 			}
-		} else if jump == "" && archive.Bvid != "" {
-			jump = "https://www.bilibili.com/video/" + archive.Bvid
+		} else if jump == "" && bvid != "" {
+			jump = "https://www.bilibili.com/video/" + bvid
+		}
+		if bvid == "" {
+			bvid = bvidFromLink(jump)
 		}
 		var images []string
 		for _, pic := range opus.Pics {
@@ -442,21 +446,22 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 			}
 		}
 		posts = append(posts, post{
-			ID:          item.ID,
-			Author:      item.Modules.Author.Name,
-			PubTS:       int64(item.Modules.Author.PubTS),
-			PubLabel:    item.Modules.Author.PubTime,
-			Summary:     summary,
-			Text:        bodyText,
-			Images:      images,
-			Video:       video,
+			ID:           item.ID,
+			Author:       item.Modules.Author.Name,
+			PubTS:        int64(item.Modules.Author.PubTS),
+			PubLabel:     item.Modules.Author.PubTime,
+			Summary:      summary,
+			Text:         bodyText,
+			Images:       images,
+			Video:        video,
+			Bvid:         bvid,
 			Duration:     archiveSeconds(archive.Duration, archive.DurationText),
 			DurationText: strings.TrimSpace(archive.DurationText),
-			Pinned:      item.Modules.Tag.Text == "置顶",
-			Jump:        jump,
-			CommentType: item.Basic.CommentType,
-			CommentID:   item.Basic.CommentID,
-			Ready:       video && bodyText != "",
+			Pinned:       item.Modules.Tag.Text == "置顶",
+			Jump:         jump,
+			CommentType:  item.Basic.CommentType,
+			CommentID:    item.Basic.CommentID,
+			Ready:        video && bodyText != "",
 		})
 	}
 	return posts, nil
