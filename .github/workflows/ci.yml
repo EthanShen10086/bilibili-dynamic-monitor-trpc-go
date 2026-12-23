@@ -30,7 +30,8 @@ jobs:
       - name: go test
         run: CGO_ENABLED=0 go test -count=1 ./...
       - name: go test -race
-        run: go test -race -count=1 ./...
+        # trpc-go/tnet 的 Linux poller_epoll.go 在 -race 下会触发 checkptr 误报崩溃；关闭 checkptr 后 Ubuntu runner 上仍保留完整的 -race 竞争检测。
+        run: go test -race -gcflags=all=-d=checkptr=0 -count=1 ./...
       - name: build
         run: |
           CGO_ENABLED=0 go build -o /tmp/monitor ./cmd/monitor
