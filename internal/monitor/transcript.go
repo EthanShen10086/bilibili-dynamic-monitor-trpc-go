@@ -2,15 +2,36 @@ package monitor
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/transcriptpb"
 	"trpc.group/trpc-go/trpc-go/client"
+	"trpc.group/trpc-go/trpc-go/codec"
 )
 
 const defaultTranscriptTarget = "ip://127.0.0.1:19049"
+
+// newTraceID 生成 32 位十六进制 trace id（W3C trace-id 格式），随 tRPC 元数据传给转写服务。
+func newTraceID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+type traceCtxKey struct{}
+
+func withTraceID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, traceCtxKey{}, id)
+}
+
+func traceIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(traceCtxKey{}).(string)
+	return id
+}
 
 type transcriptSubmitter interface {
 	SubmitVideoJob(ctx context.Context, req transcriptVideoJob) error
@@ -63,15 +84,23 @@ func (c *trpcTranscriptClient) SubmitVideoJob(ctx context.Context, req transcrip
 		ctx, cancel = context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 	}
+	traceID := traceIDFrom(ctx)
+	if traceID == "" {
+		traceID = newTraceID()
+	}
 	rsp, err := c.proxy.SubmitVideoJob(ctx, &transcriptpb.SubmitVideoJobRequest{
 		Bvid:          req.BVID,
 		Title:         req.Title,
 		DisplayName:   req.DisplayName,
 		PublishTime:   req.PublishTime,
 		SourceEventId: req.SourceEventID,
-	})
+	}, client.WithMetaData("trace_id", []byte(traceID)),
+		client.WithMetaData("traceparent", []byte("00-"+traceID+"-"+newTraceID()[:16]+"-01")))
 	if err != nil {
 		return err
+	}
+	if echoed := string(codec.Message(ctx).ClientMetaData()["trace_id"]); echoed != "" && echoed != traceID {
+		return fmt.Errorf("转写服务返回的 trace_id 不一致")
 	}
 	if rsp == nil {
 		return fmt.Errorf("转写服务返回空响应")
@@ -109,11 +138,14 @@ func (a *app) maybeSubmitTranscript(current post) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
+		traceID := newTraceID()
+		ctx = withTraceID(ctx, traceID)
 		if err := submitter.SubmitVideoJob(ctx, job); err != nil {
 			Event(root, "transcript_submit_failed", map[string]any{
 				"opus_id":         current.ID,
 				"bvid":            bvid,
 				"source_event_id": job.SourceEventID,
+				"trace_id":        traceID,
 				"reason":          safeLogReason(err),
 			})
 			return
@@ -122,6 +154,7 @@ func (a *app) maybeSubmitTranscript(current post) {
 			"opus_id":         current.ID,
 			"bvid":            bvid,
 			"source_event_id": job.SourceEventID,
+			"trace_id":        traceID,
 		})
 	}()
 }
