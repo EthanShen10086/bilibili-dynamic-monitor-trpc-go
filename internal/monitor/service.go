@@ -583,7 +583,8 @@ func (a *app) note(err error, wait time.Duration) {
 	a.state.WaitSeconds = int(wait / time.Second)
 	a.state.NextPollAt = now.Add(wait)
 	if err != nil {
-		a.state.LastError = err.Error()
+		// /status 会公开 last_error，写入前先脱敏，避免下游报错里夹带的密钥/Webhook 泄露。
+		a.state.LastError = safeLogString(err.Error())
 	} else {
 		a.state.LastError = ""
 	}

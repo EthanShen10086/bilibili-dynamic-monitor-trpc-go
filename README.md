@@ -125,3 +125,31 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/monitor-linux-amd64 ./cmd
 4. 重新 `make build` 并启动。转写调用在后台进行：失败只记 `var/events.log`，不会挡住飞书发送，也不会改 SQLite 待发队列。
 
 未打开 `transcript.enabled` 时，行为和现在完全一样。
+
+## 链路追踪与日志脱敏
+
+- 打开 `transcript.enabled` 后，提交新视频时会通过 tRPC metadata 透传 `trace_id` / `traceparent`，转写服务的任务、事件日志和 `/metrics` 会沿用同一个 `trace_id`。
+- `var/events.log` 和 `/status` 的 `last_error` 会脱敏飞书 Webhook、Cookie/SESSDATA、`app_secret`、`api_key`、`token`、`authorization`/`Bearer`，结构化字段递归处理。
+
+## macOS 服务
+
+`service stop` 会 `disable` LaunchAgent。`service start` 和 `service install` 都会先 `enable` 再 `bootstrap`，所以 `stop` 之后再 `install` 也能正常加载。
+
+## 开发与检查
+
+```sh
+make install-hooks
+```
+
+| 命令 | 作用 |
+| --- | --- |
+| `make install-hooks` | 启用 `.githooks`（先串接本机全局 hook，再做仓库检查） |
+| `make fmt` | `gofmt -w .` |
+| `make lint` | 检查 gofmt 与 `go vet` |
+| `make test-all` | `go test`、`go test -race`、`go vet` |
+
+- `pre-commit`：全局 hook → 暂存 Go 文件 gofmt → 密钥泄露检查（`.env`、非空密钥赋值、`ghp_`/`sk-` 令牌、飞书 Webhook）→ `go vet`。
+- `pre-push`：全局 hook → 待推送提交密钥检查 → gofmt → `go vet` → `go test`。
+- GitHub Actions 执行 gofmt、`go vet`、测试、race 测试和构建；PR 改了代码却没更新 `CHANGELOG.md`、`README.md` 或 `docs/` 时失败。
+
+变更记录见 [CHANGELOG.md](CHANGELOG.md)。每次合入 `master` 请同步更新。
