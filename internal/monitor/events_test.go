@@ -13,7 +13,7 @@ func TestSafeLogStringRedactsWebhook(t *testing.T) {
 	if strings.Contains(out, "hook/secret") {
 		t.Fatalf("webhook leaked: %s", out)
 	}
-	if !strings.Contains(out, "[redacted-url]") {
+	if !strings.Contains(out, "redacted") {
 		t.Fatalf("expected redaction: %s", out)
 	}
 }

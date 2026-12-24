@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -128,7 +129,8 @@ func (c *biliClient) signed(ctx context.Context, raw string, params map[string]s
 		query := signQuery(cloneParams(params), mixin, c.now())
 		body, err := c.get(ctx, raw+"?"+query, referer)
 		if err != nil {
-			if be, ok := err.(*biliError); ok && be.Code == -352 && attempt == 0 {
+			var be *biliError
+			if errors.As(err, &be) && be.Code == -352 && attempt == 0 {
 				last = err
 				continue
 			}
@@ -219,7 +221,7 @@ func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool
 	if err != nil {
 		return nil, &biliError{Code: -1, Text: err.Error(), Retry: true}
 	}
-	defer resp.Body.Close()
+	defer closeBody(resp.Body)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, &biliError{Code: -1, Text: err.Error(), Retry: true}

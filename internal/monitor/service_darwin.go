@@ -99,7 +99,9 @@ func installService(root string) error {
 		return err
 	}
 	if serviceLoaded() {
-		_ = launchctl("bootout", launchServiceTarget())
+		if err := launchctl("bootout", launchServiceTarget()); err != nil {
+			return err
+		}
 	}
 	// enable 必须在 bootstrap 之前：stop 会 disable 任务，macOS 不会加载被禁用的任务。
 	if err := launchctl("enable", launchServiceTarget()); err != nil {

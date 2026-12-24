@@ -72,7 +72,7 @@ func (f feishu) Send(ctx context.Context, c card) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer closeBody(resp.Body)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return err
@@ -171,7 +171,11 @@ func (f feishu) imageKeys(ctx context.Context, urls []string) ([]string, error) 
 	keys := make([]string, 0, len(urls))
 	for _, raw := range urls {
 		if cached, ok := feishuImages.Load(raw); ok {
-			keys = append(keys, cached.(string))
+			key, typed := cached.(string)
+			if !typed {
+				return nil, fmt.Errorf("配图缓存损坏")
+			}
+			keys = append(keys, key)
 			continue
 		}
 		key, err := f.uploadImage(ctx, token, raw)
@@ -193,7 +197,10 @@ func (f feishu) tenantToken(ctx context.Context) (string, error) {
 	if feishuToken != "" && feishuTokenApp == f.AppID && time.Now().Before(feishuTokenUntil) {
 		return feishuToken, nil
 	}
-	body, _ := json.Marshal(map[string]string{"app_id": f.AppID, "app_secret": f.AppSecret})
+	body, err := json.Marshal(map[string]string{"app_id": f.AppID, "app_secret": f.AppSecret})
+	if err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.apiBase()+"/open-apis/auth/v3/tenant_access_token/internal", bytes.NewReader(body))
 	if err != nil {
 		return "", err
@@ -203,8 +210,11 @@ func (f feishu) tenantToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("飞书应用凭证不可用")
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	defer closeBody(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("飞书应用凭证不可用")
+	}
 	var out struct {
 		Code   int    `json:"code"`
 		Token  string `json:"tenant_access_token"`
@@ -235,7 +245,7 @@ func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("配图下载失败")
 	}
-	defer resp.Body.Close()
+	defer closeBody(resp.Body)
 	img, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20+1))
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(img) == 0 {
 		return "", fmt.Errorf("配图下载失败")
@@ -268,8 +278,11 @@ func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("配图上传失败")
 	}
-	defer got.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(got.Body, 1<<20))
+	defer closeBody(got.Body)
+	raw, err := io.ReadAll(io.LimitReader(got.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("配图上传失败")
+	}
 	var out struct {
 		Code int `json:"code"`
 		Data struct {

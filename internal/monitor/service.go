@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -69,13 +70,13 @@ func prepare(root string) (*app, error) {
 	}
 	buvid, err := st.Meta("buvid3")
 	if err != nil {
-		_ = st.Close()
+		logClose(st.Close())
 		return nil, err
 	}
 	if buvid == "" {
 		buvid = fmt.Sprintf("%dinfoc", time.Now().UnixNano())
 		if err := st.SetMeta("buvid3", buvid); err != nil {
-			_ = st.Close()
+			logClose(st.Close())
 			return nil, err
 		}
 	}
@@ -90,7 +91,11 @@ func prepare(root string) (*app, error) {
 	if cfg.TranscriptEnabled {
 		a.Transcript = newTRPCTranscriptClient(cfg)
 	}
-	n, _ := st.Count()
+	n, err := st.Count()
+	if err != nil {
+		logClose(st.Close())
+		return nil, err
+	}
 	a.state = Status{
 		UpdatedAt:   a.now(),
 		Mid:         cfg.Mid,
@@ -155,7 +160,8 @@ func (a *app) Poll(ctx context.Context) error {
 	items, listErr := a.Source.List(ctx, a.Config.Mid)
 	if listErr != nil {
 		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(listErr)})
-		if be, ok := listErr.(*biliError); ok && be.Kind == "empty_feed" {
+		var be *biliError
+		if errors.As(listErr, &be) && be.Kind == "empty_feed" {
 			a.bumpEmptyListStreak()
 		}
 	} else {
@@ -591,19 +597,14 @@ func (a *app) note(err error, wait time.Duration) {
 	a.persistLocked()
 }
 
-func (a *app) write(s Status) {
-	a.mu.Lock()
-	a.state = s
-	a.persistLocked()
-	a.mu.Unlock()
-}
-
 func (a *app) persistLocked() {
 	dir := filepath.Join(a.Config.Root, "var")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
-	b, err := json.Marshal(a.state)
+	snapshot := a.state
+	redactStatus(&snapshot)
+	b, err := json.Marshal(snapshot)
 	if err != nil {
 		return
 	}
@@ -611,13 +612,17 @@ func (a *app) persistLocked() {
 	if os.WriteFile(tmp, b, 0o644) != nil {
 		return
 	}
-	_ = os.Rename(tmp, filepath.Join(dir, "status.json"))
+	if err := os.Rename(tmp, filepath.Join(dir, "status.json")); err != nil {
+		return
+	}
 }
 
 func (a *app) snapshot() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.state
+	s := a.state
+	redactStatus(&s)
+	return s
 }
 
 // Runner is the long-running monitor hosted by tRPC-Go.
@@ -637,6 +642,13 @@ func (r *Runner) Loop(ctx context.Context) error { return r.app.Loop(ctx) }
 
 func (r *Runner) Snapshot() Status { return r.snapshot() }
 
+// ReplaceStatus overwrites the in-memory snapshot. Tests use it to drive HTTP probes.
+func (r *Runner) ReplaceStatus(s Status) {
+	r.mu.Lock()
+	r.state = s
+	r.mu.Unlock()
+}
+
 // MarkStopped clears the running flag in persisted status when the worker exits.
 func (r *Runner) MarkStopped() {
 	r.mu.Lock()
@@ -648,6 +660,11 @@ func (r *Runner) MarkStopped() {
 
 func (s Status) Live(now time.Time) bool {
 	return !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < s.liveWindow()
+}
+
+// Ready reports that the process is running and the poll heartbeat is fresh.
+func (s Status) Ready(now time.Time) bool {
+	return s.Running && s.Live(now)
 }
 
 func (s Status) liveWindow() time.Duration {
@@ -668,7 +685,7 @@ func (s Status) Health(now time.Time) error {
 		return fmt.Errorf("进程没有按时轮询")
 	}
 	if s.LastError != "" {
-		return fmt.Errorf("%s", s.LastError)
+		return fmt.Errorf("%s", RedactSecrets(s.LastError))
 	}
 	if s.LastListOK.IsZero() || now.Sub(s.LastListOK) >= s.liveWindow() {
 		return fmt.Errorf("最近一次成功拉取列表的时间过旧")

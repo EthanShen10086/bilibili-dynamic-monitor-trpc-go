@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/transcriptpb"
 	"trpc.group/trpc-go/trpc-go/client"
 	"trpc.group/trpc-go/trpc-go/codec"
+
+	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/transcriptpb"
 )
 
 const defaultTranscriptTarget = "ip://127.0.0.1:19049"
@@ -18,7 +19,9 @@ const defaultTranscriptTarget = "ip://127.0.0.1:19049"
 // newTraceID 生成 32 位十六进制 trace id（W3C trace-id 格式），随 tRPC 元数据传给转写服务。
 func newTraceID() string {
 	b := make([]byte, 16)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		return hex.EncodeToString(b)
+	}
 	return hex.EncodeToString(b)
 }
 
@@ -29,7 +32,10 @@ func withTraceID(ctx context.Context, id string) context.Context {
 }
 
 func traceIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(traceCtxKey{}).(string)
+	id, ok := ctx.Value(traceCtxKey{}).(string)
+	if !ok {
+		return ""
+	}
 	return id
 }
 
@@ -95,6 +101,7 @@ func (c *trpcTranscriptClient) SubmitVideoJob(ctx context.Context, req transcrip
 		PublishTime:   req.PublishTime,
 		SourceEventId: req.SourceEventID,
 	}, client.WithMetaData("trace_id", []byte(traceID)),
+		client.WithMetaData("x-trace-id", []byte(traceID)),
 		client.WithMetaData("traceparent", []byte("00-"+traceID+"-"+newTraceID()[:16]+"-01")))
 	if err != nil {
 		return err
@@ -136,6 +143,7 @@ func (a *app) maybeSubmitTranscript(current post) {
 	root := a.Config.Root
 	submitter := a.Transcript
 	go func() {
+		defer recoverAndLog("transcript_submit")
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		traceID := newTraceID()

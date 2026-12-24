@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,6 +13,7 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	root := "."
 	args := os.Args[1:]
 	if len(args) >= 2 && args[0] == "--root" {
@@ -24,7 +26,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := dispatch(ctx, root, args); err != nil {
-		fmt.Fprintf(os.Stderr, "%s\n", err.Error())
+		slog.Error("command_failed", "error", monitor.RedactSecrets(err.Error()))
 		os.Exit(1)
 	}
 }
