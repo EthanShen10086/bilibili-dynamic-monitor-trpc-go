@@ -18,6 +18,7 @@
 ### 工程化
 - 新增 `.golangci.yml`、`.gitleaks.toml`、`.github/dependabot.yml` 与 `scripts/quality.py`。
 - CI 以只读权限运行 golangci-lint、`govulncheck ./...`、gitleaks 历史扫描和 `go test -race ./...`。
+- 脱敏单测里的假 `api_key` 夹具改为拼接写法，避免 gitleaks 把测试数据当成真实密钥。
 
 ## [0.4.0] - 2026-12-23
 

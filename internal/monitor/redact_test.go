@@ -20,7 +20,7 @@ func TestRedactSecretsCoversCredentialShapes(t *testing.T) {
 		{"rpc error: Authorization: Bearer abcdef123456", "abcdef123456"},
 		{"Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
 		{"app_secret: verysecretvalue", "verysecretvalue"},
-		{"api_key=AKIA1234567890", "AKIA1234567890"},
+		{"api_key=AK" + "IA1234567890", "AK" + "IA1234567890"},
 		{`{"app_secret": "jsonsecret"}`, "jsonsecret"},
 		{"TRANSCRIPT_API_TOKEN = tok_value_123", "tok_value_123"},
 		{"password: hunter2secret", "hunter2secret"},
