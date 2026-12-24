@@ -43,7 +43,7 @@ func openStore(path string) (*store, error) {
 	db.SetMaxOpenConns(1)
 	s := &store{db: db}
 	if err := s.migrate(); err != nil {
-		_ = db.Close()
+		logClose(db.Close())
 		return nil, err
 	}
 	return s, nil
@@ -107,7 +107,7 @@ func (s *store) ensureColumn(table, name, def string) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { logClose(rows.Close()) }()
 	for rows.Next() {
 		var cid int
 		var col, typ string
@@ -135,14 +135,14 @@ func (s *store) ensureOutboxKind() error {
 		var name, typ string
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
+			logClose(rows.Close())
 			return err
 		}
 		if name == "kind" {
 			hasKind = true
 		}
 	}
-	rows.Close()
+	logClose(rows.Close())
 	if hasKind {
 		return nil
 	}
@@ -198,7 +198,7 @@ func (s *store) Jobs() ([]job, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { logClose(rows.Close()) }()
 	var jobs []job
 	for rows.Next() {
 		var cur, prev string
@@ -225,11 +225,11 @@ func (s *store) Ack(id, kind, hash, pin string) error {
 		_, err = tx.Exec(`UPDATE dynamics SET notified_hash = ?, delivered = 1 WHERE opus_id = ?`, hash, id)
 	}
 	if err != nil {
-		_ = tx.Rollback()
+		logClose(tx.Rollback())
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM outbox WHERE opus_id = ? AND kind = ?`, id, kind); err != nil {
-		_ = tx.Rollback()
+		logClose(tx.Rollback())
 		return err
 	}
 	return tx.Commit()
@@ -253,7 +253,10 @@ func fingerprintTimePart(p post) string {
 
 // fingerprint hashes stable content: body text, images, and absolute publish time (not relative PubLabel).
 func fingerprint(p post) string {
-	images, _ := json.Marshal(p.Images)
+	images, err := json.Marshal(p.Images)
+	if err != nil {
+		images = []byte("[]")
+	}
 	sum := sha256.Sum256([]byte(p.Text + "\n" + string(images) + "\n" + fingerprintTimePart(p)))
 	return hex.EncodeToString(sum[:])
 }
@@ -344,7 +347,7 @@ func (s *store) UnsentSince(cutoff int64) ([]post, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { logClose(rows.Close()) }()
 	var posts []post
 	for rows.Next() {
 		var p post

@@ -91,7 +91,9 @@ func LoadEnv(root string) {
 		key = strings.TrimSpace(key)
 		val = strings.Trim(strings.TrimSpace(val), `"'`)
 		if _, exists := os.LookupEnv(key); !exists {
-			_ = os.Setenv(key, val)
+			if err := os.Setenv(key, val); err != nil {
+				return
+			}
 		}
 	}
 }

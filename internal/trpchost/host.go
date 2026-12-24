@@ -2,81 +2,61 @@ package trpchost
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/monitor"
 	"gopkg.in/yaml.v3"
 	trpc "trpc.group/trpc-go/trpc-go"
 	thttp "trpc.group/trpc-go/trpc-go/http"
+
+	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/monitor"
+	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/observability"
 )
 
 const ServiceName = "trpc.dynamic.monitor.Status"
 
-func Run(ctx context.Context, root string) error {
-	lock, err := monitor.AcquireInstanceLock(filepath.Join(root, "var"))
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	app, err := monitor.Open(root)
-	if err != nil {
-		return err
-	}
-	defer app.Close()
-	defer app.MarkStopped()
-	cfg, err := load(root)
-	if err != nil {
-		return err
-	}
-	closePlugins, err := trpc.SetupPlugins(cfg.Plugins)
-	if err != nil {
-		return fmt.Errorf("初始化 tRPC 插件: %w", err)
-	}
-	defer closePlugins()
-	if err := trpc.SetupClients(&cfg.Client); err != nil {
-		return fmt.Errorf("初始化 tRPC 客户端: %w", err)
-	}
-	server := trpc.NewServerWithConfig(cfg)
-	thttp.RegisterNoProtocolServiceMux(server.Service(ServiceName), handler(app))
-	worker, cancel := context.WithCancel(ctx)
-	defer cancel()
-	server.RegisterOnShutdown(cancel)
-	errCh := make(chan error, 2)
-	go func() { errCh <- app.Loop(worker) }()
-	go func() { errCh <- server.Serve() }()
-	go monitor.WatchLogs(worker, root)
-	var runErr error
-	select {
-	case runErr = <-errCh:
-	case <-ctx.Done():
-	}
-	cancel()
-	done := make(chan struct{})
-	go func() {
-		_ = server.Close(nil)
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(8 * time.Second):
-		return fmt.Errorf("tRPC 停止超时")
-	}
-	return runErr
+// Handler serves loopback status, probes and optional metrics without token auth.
+func Handler(app *monitor.Runner) http.Handler {
+	return HandlerWithMetrics(app, nil, "")
 }
 
-func handler(app *monitor.Runner) http.Handler {
+// HandlerWithMetrics serves /status, /livez, /readyz, /healthz and optional /metrics.
+// token is optional: empty keeps local defaults open; a non-empty value requires
+// constant-time Bearer auth on /status and /metrics. Health probes stay open.
+func HandlerWithMetrics(app *monitor.Runner, metrics http.Handler, token string) http.Handler {
 	mux := http.NewServeMux()
 	write := func(w http.ResponseWriter, code int, body string) {
 		w.WriteHeader(code)
-		_, _ = w.Write([]byte(body))
+		if _, err := w.Write([]byte(body)); err != nil {
+			return
+		}
 	}
-	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+	protect := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !authorize(r, token) {
+				write(w, http.StatusUnauthorized, "unauthorized\n")
+				return
+			}
+			next(w, r)
+		}
+	}
+	if metrics != nil {
+		mux.HandleFunc("/metrics", protect(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				write(w, http.StatusMethodNotAllowed, "")
+				return
+			}
+			metrics.ServeHTTP(w, r)
+		}))
+	}
+	mux.HandleFunc("/status", protect(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			write(w, http.StatusMethodNotAllowed, "")
 			return
@@ -87,31 +67,136 @@ func handler(app *monitor.Runner) http.Handler {
 			write(w, http.StatusInternalServerError, "")
 			return
 		}
-		_, _ = w.Write(b)
-	})
-	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			write(w, http.StatusMethodNotAllowed, "")
+		if _, err := w.Write(b); err != nil {
 			return
 		}
-		if !app.Snapshot().Live(time.Now()) {
-			write(w, http.StatusServiceUnavailable, "down\n")
-			return
+	}))
+	probe := func(check func(monitor.Status, time.Time) bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				write(w, http.StatusMethodNotAllowed, "")
+				return
+			}
+			if !check(app.Snapshot(), time.Now()) {
+				write(w, http.StatusServiceUnavailable, "down\n")
+				return
+			}
+			write(w, http.StatusOK, "ok\n")
 		}
-		write(w, http.StatusOK, "ok\n")
-	})
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			write(w, http.StatusMethodNotAllowed, "")
-			return
-		}
-		if err := app.Snapshot().Health(time.Now()); err != nil {
-			write(w, http.StatusServiceUnavailable, "unhealthy\n")
-			return
-		}
-		write(w, http.StatusOK, "ok\n")
-	})
+	}
+	mux.HandleFunc("/livez", probe(func(s monitor.Status, now time.Time) bool { return s.Live(now) }))
+	mux.HandleFunc("/readyz", probe(func(s monitor.Status, now time.Time) bool { return s.Ready(now) }))
+	mux.HandleFunc("/healthz", probe(func(s monitor.Status, now time.Time) bool { return s.Health(now) == nil }))
 	return mux
+}
+
+func authorize(r *http.Request, token string) bool {
+	if token == "" {
+		return true
+	}
+	got := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	if !strings.HasPrefix(got, prefix) {
+		subtle.ConstantTimeCompare([]byte(token), []byte(token))
+		return false
+	}
+	provided := []byte(strings.TrimPrefix(got, prefix))
+	want := []byte(token)
+	if len(provided) != len(want) {
+		subtle.ConstantTimeCompare(want, want)
+		return false
+	}
+	return subtle.ConstantTimeCompare(provided, want) == 1
+}
+
+// Run starts the tRPC status server and the polling worker, then shuts down
+// both when ctx is cancelled or either side exits.
+func Run(ctx context.Context, root string) error {
+	lock, err := monitor.AcquireInstanceLock(filepath.Join(root, "var"))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := lock.Close(); err != nil {
+			return
+		}
+	}()
+	app, err := monitor.Open(root)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := app.Close(); err != nil {
+			return
+		}
+	}()
+	defer app.MarkStopped()
+	cfg, err := load(root)
+	if err != nil {
+		return err
+	}
+	closePlugins, err := trpc.SetupPlugins(cfg.Plugins)
+	if err != nil {
+		return fmt.Errorf("初始化 tRPC 插件: %w", err)
+	}
+	defer func() {
+		if err := closePlugins(); err != nil {
+			return
+		}
+	}()
+	if err := trpc.SetupClients(&cfg.Client); err != nil {
+		return fmt.Errorf("初始化 tRPC 客户端: %w", err)
+	}
+	telemetry := observability.New()
+	server := trpc.NewServerWithConfig(cfg)
+	token := strings.TrimSpace(os.Getenv("MONITOR_STATUS_TOKEN"))
+	thttp.RegisterNoProtocolServiceMux(server.Service(ServiceName), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		telemetry.Report(app.Snapshot())
+		HandlerWithMetrics(app, telemetry.Handler(), token).ServeHTTP(w, r)
+	}))
+	worker, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server.RegisterOnShutdown(cancel)
+	errCh := make(chan error, 2)
+	go func() {
+		defer monitor.RecoverAndLog("poll_loop")
+		errCh <- app.Loop(worker)
+	}()
+	go func() { errCh <- server.Serve() }()
+	go func() {
+		defer monitor.RecoverAndLog("watch_logs")
+		monitor.WatchLogs(worker, root)
+	}()
+	var runErr error
+	workerFinished := false
+	select {
+	case runErr = <-errCh:
+		workerFinished = true
+	case <-ctx.Done():
+	}
+	cancel()
+	if !workerFinished {
+		select {
+		case err := <-errCh:
+			if runErr == nil {
+				runErr = err
+			}
+		case <-time.After(8 * time.Second):
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		if err := server.Close(nil); err != nil {
+			return
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(8 * time.Second):
+		return fmt.Errorf("tRPC 停止超时")
+	}
+	return runErr
 }
 
 func load(root string) (*trpc.Config, error) {
@@ -127,6 +212,9 @@ func load(root string) (*trpc.Config, error) {
 		return nil, fmt.Errorf("trpc_go.yaml 需要一个名为 %s 的 HTTP 服务", ServiceName)
 	}
 	svc := cfg.Server.Service[0]
+	if svc.Address != "" || svc.Nic != "" || cfg.Server.Admin.Nic != "" {
+		return nil, fmt.Errorf("请使用明确的回环 IP，不要用 address/NIC 覆盖")
+	}
 	for _, ip := range []string{svc.IP, cfg.Server.Admin.IP} {
 		parsed := net.ParseIP(ip)
 		if parsed == nil || !parsed.IsLoopback() {

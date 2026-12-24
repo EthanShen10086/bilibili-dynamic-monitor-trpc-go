@@ -22,7 +22,7 @@ func AcquireInstanceLock(dir string) (*InstanceLock, error) {
 		return nil, fmt.Errorf("无法创建实例锁: %w", err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
+		logClose(f.Close())
 		return nil, fmt.Errorf("已有发送进程占用数据目录，拒绝启动，避免重复发送")
 	}
 	return &InstanceLock{f: f}, nil
@@ -32,7 +32,9 @@ func (l *InstanceLock) Close() error {
 	if l == nil || l.f == nil {
 		return nil
 	}
-	_ = syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN)
+	if err := syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN); err != nil {
+		logClose(err)
+	}
 	err := l.f.Close()
 	l.f = nil
 	return err
@@ -43,6 +45,6 @@ func withSendLock(root string, fn func() error) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() { logClose(lock.Close()) }()
 	return fn()
 }

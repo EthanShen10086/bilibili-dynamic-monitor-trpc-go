@@ -38,7 +38,7 @@ func CheckConfig(ctx context.Context, root string, probe bool) error {
 	if err != nil {
 		return err
 	}
-	defer app.Store.Close()
+	defer func() { logClose(app.Store.Close()) }()
 	items, err := app.Source.List(ctx, cfg.Mid)
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func catchup(ctx context.Context, root string, limit int, force bool) error {
 	if err != nil {
 		return err
 	}
-	defer app.Store.Close()
+	defer func() { logClose(app.Store.Close()) }()
 	items, err := app.Source.List(ctx, app.Config.Mid)
 	if err != nil {
 		return err
@@ -193,6 +193,7 @@ func ReadStatusText(root string) (string, error) {
 	if json.Unmarshal(b, &s) != nil {
 		return "", fmt.Errorf("状态文件无法解析")
 	}
+	redactStatus(&s)
 	wh := "未配置"
 	if s.Webhook {
 		wh = "已配置"
@@ -266,6 +267,7 @@ func ReadStatus(root string) (Status, error) {
 	if json.Unmarshal(b, &s) != nil {
 		return Status{}, fmt.Errorf("状态文件无法解析")
 	}
+	redactStatus(&s)
 	return s, nil
 }
 

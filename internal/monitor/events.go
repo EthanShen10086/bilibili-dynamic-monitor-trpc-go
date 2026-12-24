@@ -5,32 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sync"
 	"time"
 )
-
-var (
-	redactWebhook = regexp.MustCompile(`(?i)https?://[^\s]*feishu[^\s]*`)
-	redactCookie  = regexp.MustCompile(`(?i)(cookie|sessdata|bili_jct|csrf|api[_-]?key|app[_-]?secret)\s*[=:]?\s*[^\s,;"']+`)
-	redactBearer  = regexp.MustCompile(`(?i)(authorization|bearer)[^\n]*`)
-	redactToken   = regexp.MustCompile(`(?i)(TRANSCRIPT_API_TOKEN|LLM_API_KEY|token)\s*[=:]\s*[^\s,;"']+`)
-)
-
-func safeLogReason(err error) string {
-	if err == nil {
-		return ""
-	}
-	return safeLogString(err.Error())
-}
-
-func safeLogString(s string) string {
-	s = redactWebhook.ReplaceAllString(s, "[redacted-url]")
-	s = redactCookie.ReplaceAllString(s, "[redacted-credential]")
-	s = redactBearer.ReplaceAllString(s, "[redacted-credential]")
-	s = redactToken.ReplaceAllString(s, "[redacted-token]")
-	return s
-}
 
 // Event appends a bounded JSON line to var/events.log (same rotation limits as launchd logs).
 func Event(root, name string, details any) {
@@ -53,7 +30,9 @@ func Event(root, name string, details any) {
 	if err != nil {
 		return
 	}
-	_ = appendBoundedLog(file, append(b, '\n'))
+	if err := appendBoundedLog(file, append(b, '\n')); err != nil {
+		return
+	}
 }
 
 const boundedChunk = 64 * 1024
@@ -78,34 +57,4 @@ func appendBoundedLog(file string, p []byte) error {
 	}
 	_, werr := f.Write(p)
 	return errors.Join(werr, f.Close())
-}
-
-// sanitizeDetails 递归脱敏结构化事件里的字符串字段，保证 map / 切片形式的 details 也不会把密钥写进 events.log。
-func sanitizeDetails(v any) any {
-	switch t := v.(type) {
-	case string:
-		return safeLogString(t)
-	case error:
-		return safeLogReason(t)
-	case map[string]any:
-		out := make(map[string]any, len(t))
-		for k, item := range t {
-			out[k] = sanitizeDetails(item)
-		}
-		return out
-	case []any:
-		out := make([]any, len(t))
-		for i, item := range t {
-			out[i] = sanitizeDetails(item)
-		}
-		return out
-	case []string:
-		out := make([]string, len(t))
-		for i, item := range t {
-			out[i] = safeLogString(item)
-		}
-		return out
-	default:
-		return v
-	}
 }

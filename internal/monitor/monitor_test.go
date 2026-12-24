@@ -220,9 +220,11 @@ func (m *memSource) List(context.Context, int64) ([]post, error) {
 	}
 	return m.items, nil
 }
+
 func (m *memSource) Detail(_ context.Context, id string) (post, error) {
 	return m.details[id], nil
 }
+
 func (m *memSource) Pin(ctx context.Context, typ int, id string) (pinInfo, bool, error) {
 	if m.pinFn != nil {
 		return m.pinFn(ctx, typ, id)

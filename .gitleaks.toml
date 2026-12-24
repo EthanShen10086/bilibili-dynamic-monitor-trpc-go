@@ -1,0 +1,12 @@
+title = "Monitor secret detection"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Historical redaction fixture used a fake AWS-shaped api_key; current tests split the string"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)internal/monitor/redact_test\.go$''']
+regexTarget = "match"
+regexes = ['''api_key=AKIA1234567890''']

@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+### 安全
+- Dockerfile 固定 `golang:1.26.12-alpine` 与 `alpine:3.22`，以 UID 10001 非 root 运行。
+- Go 升级到 1.26.12，并升级 `golang.org/x/net`、`golang.org/x/text`、`google.golang.org/protobuf` 等依赖，使 `govulncheck ./...` 可通过。
+- 状态/管理端口继续只监听回环地址；可选 `MONITOR_STATUS_TOKEN` 用常量时间比较保护 `/status` 与 `/metrics`，留空保持本机默认开放。健康探针不受影响。
+- 日志与 `status.json` 脱敏覆盖 Cookie、飞书/Lark Webhook、Bearer/Basic、`token`/`secret`/`password` 键名以及 `ghp_`/`sk-` 令牌形态；启动失败输出结构化 JSON 并先脱敏。
+
+### 可观测性
+- 新增 `/metrics`（Prometheus）和 `/readyz`，与现有 `/status`、`/livez`、`/healthz` 一起由 tRPC HTTP 服务提供。
+- 新增 tRPC panic recovery 过滤器（返回 `errs.RetServerSystemErr`）和后台协程 panic 恢复。
+- `trpc_go.yaml` 启用 `monitor_recovery`，转写客户端使用 `go-net` transport，并继续透传 `trace_id` / `x-trace-id` / `traceparent`。
+
+### 工程化
+- 新增 `.golangci.yml`、`.gitleaks.toml`、`.github/dependabot.yml` 与 `scripts/quality.py`。
+- CI 以只读权限运行 golangci-lint、`govulncheck ./...`、gitleaks 历史扫描和 `go test -race ./...`。
+- 脱敏单测里的假 `api_key` 夹具改为拼接写法，避免 gitleaks 把测试数据当成真实密钥。
+
 ## [0.4.0] - 2026-12-23
 
 ### 安全

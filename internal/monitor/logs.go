@@ -30,12 +30,16 @@ func RotateLog(path string, limit int64, keep int) error {
 	if keep < 1 {
 		keep = 1
 	}
-	_ = os.Remove(path + "." + strconv.Itoa(keep))
+	if err := os.Remove(path + "." + strconv.Itoa(keep)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	for i := keep - 1; i >= 1; i-- {
 		from := path + "." + strconv.Itoa(i)
 		to := path + "." + strconv.Itoa(i+1)
 		if _, err := os.Stat(from); err == nil {
-			_ = os.Remove(to)
+			if err := os.Remove(to); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 			if err := os.Rename(from, to); err != nil {
 				return err
 			}
@@ -47,7 +51,7 @@ func RotateLog(path string, limit int64, keep int) error {
 	}
 	dst, err := os.OpenFile(path+".1", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		_ = src.Close()
+		logClose(src.Close())
 		return err
 	}
 	_, copyErr := io.Copy(dst, src)
@@ -69,7 +73,9 @@ func RotateLog(path string, limit int64, keep int) error {
 func WatchLogs(ctx context.Context, root string) {
 	rotate := func() {
 		for _, name := range []string{"monitor.log", "monitor.err.log", "events.log"} {
-			_ = RotateLog(filepath.Join(root, "var", name), logLimit, logKeep)
+			if err := RotateLog(filepath.Join(root, "var", name), logLimit, logKeep); err != nil {
+				continue
+			}
 		}
 	}
 	rotate()

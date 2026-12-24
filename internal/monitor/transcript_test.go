@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/transcriptpb"
 	"google.golang.org/protobuf/proto"
 	"trpc.group/trpc-go/trpc-go/client"
 	"trpc.group/trpc-go/trpc-go/codec"
 	"trpc.group/trpc-go/trpc-go/server"
 	"trpc.group/trpc-go/trpc-go/transport"
+
+	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/transcriptpb"
 )
 
 func TestSubmitVideoJobRequestWireFields(t *testing.T) {
@@ -330,15 +331,19 @@ func (m *mockTranscriptService) snapshot() mockCall {
 func (m *mockTranscriptService) StartLiveJob(context.Context, *transcriptpb.StartLiveJobRequest) (*transcriptpb.JobResponse, error) {
 	return &transcriptpb.JobResponse{Ok: false, Error: "unused"}, nil
 }
+
 func (m *mockTranscriptService) StopLiveJob(context.Context, *transcriptpb.StopLiveJobRequest) (*transcriptpb.JobResponse, error) {
 	return &transcriptpb.JobResponse{Ok: false, Error: "unused"}, nil
 }
+
 func (m *mockTranscriptService) SubmitFileJob(context.Context, *transcriptpb.SubmitFileJobRequest) (*transcriptpb.JobResponse, error) {
 	return &transcriptpb.JobResponse{Ok: false, Error: "unused"}, nil
 }
+
 func (m *mockTranscriptService) GetJob(context.Context, *transcriptpb.GetJobRequest) (*transcriptpb.JobResponse, error) {
 	return &transcriptpb.JobResponse{Ok: false, Error: "unused"}, nil
 }
+
 func (m *mockTranscriptService) ListJobs(context.Context, *transcriptpb.ListJobsRequest) (*transcriptpb.ListJobsResponse, error) {
 	return &transcriptpb.ListJobsResponse{Ok: false, Error: "unused"}, nil
 }

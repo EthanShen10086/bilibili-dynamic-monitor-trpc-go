@@ -1,6 +1,9 @@
 package monitor
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 const maxRateLimitBackoff = 15 * time.Minute
 
@@ -11,8 +14,8 @@ func nextBackoffWait(interval time.Duration, err error, prior time.Duration) tim
 	if interval <= 0 {
 		interval = time.Minute
 	}
-	be, ok := err.(*biliError)
-	if !ok || !be.Retry {
+	var be *biliError
+	if !errors.As(err, &be) || !be.Retry {
 		return interval
 	}
 	if be.Kind == "empty_feed" {

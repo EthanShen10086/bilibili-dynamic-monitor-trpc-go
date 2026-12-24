@@ -10,7 +10,7 @@
 
 ## 本机
 
-需要 Go 1.26 或更新。launchd 跑的是 `dist/monitor`。
+需要 Go 1.26.12 或兼容的更高版本。launchd 跑的是 `dist/monitor`。
 
 ```sh
 make build
@@ -48,10 +48,15 @@ make build
 
 ```sh
 curl -f http://127.0.0.1:19039/healthz
+curl -f http://127.0.0.1:19039/readyz
+curl -f http://127.0.0.1:19039/livez
 curl http://127.0.0.1:19039/status
+curl http://127.0.0.1:19039/metrics
 ```
 
-`/livez` 只看进程还在轮询。`/healthz` 在最近错误非空，或最近一次成功拉到列表的时间过旧时返回 503。`service health` 会显示 launchd 是否在跑、业务进程是否在跑及 PID，再打印状态，并按同样规则决定是否失败。`status` 与 JSON 状态里也有运行中、PID；最近一条非置顶若是视频，会带上可读的总时长。
+`/livez` 只看进程还在轮询。`/readyz` 要求进程处于运行中且心跳未过期。`/healthz` 在最近错误非空，或最近一次成功拉到列表的时间过旧时返回 503。`/metrics` 输出 Prometheus 指标。`service health` 会显示 launchd 是否在跑、业务进程是否在跑及 PID，再打印状态，并按同样规则决定是否失败。`status` 与 JSON 状态里也有运行中、PID；最近一条非置顶若是视频，会带上可读的总时长。
+
+状态接口默认只听本机回环。若设置 `MONITOR_STATUS_TOKEN`，`/status` 与 `/metrics` 需要 `Authorization: Bearer <token>`；留空保持本机默认开放。`/livez`、`/readyz`、`/healthz` 仍可直接探测，方便 Docker 健康检查。
 
 同一数据目录只允许一个发送进程。`run`、`catchup` 和 `test-notification` 会锁住 `var/monitor.lock`。锁已被占用时进程直接退出，不会双发。
 
@@ -128,8 +133,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/monitor-linux-amd64 ./cmd
 
 ## 链路追踪与日志脱敏
 
-- 打开 `transcript.enabled` 后，提交新视频时会通过 tRPC metadata 透传 `trace_id` / `traceparent`，转写服务的任务、事件日志和 `/metrics` 会沿用同一个 `trace_id`。
-- `var/events.log` 和 `/status` 的 `last_error` 会脱敏飞书 Webhook、Cookie/SESSDATA、`app_secret`、`api_key`、`token`、`authorization`/`Bearer`，结构化字段递归处理。
+- 打开 `transcript.enabled` 后，提交新视频时会通过 tRPC metadata 透传 `trace_id` / `x-trace-id` / `traceparent`，转写服务的任务、事件日志和 `/metrics` 会沿用同一个 `trace_id`。
+- `var/events.log`、`status.json`、`/status` 的 `last_error` 以及启动失败日志会脱敏飞书/Lark Webhook、Cookie/SESSDATA、`app_secret`、`api_key`、`token`、`secret`、`password`、`authorization`/`Bearer`/`Basic` 和 `ghp_`/`sk-` 令牌形态，结构化字段递归处理。
+- HTTP 处理 panic 由 tRPC `monitor_recovery` 过滤器兜底，返回系统错误而不拖垮进程；轮询、日志轮转和转写提交协程的 panic 会被隔离并记下脱敏后的堆栈。
 
 ## macOS 服务
 
@@ -144,12 +150,14 @@ make install-hooks
 | 命令 | 作用 |
 | --- | --- |
 | `make install-hooks` | 启用 `.githooks`（先串接本机全局 hook，再做仓库检查） |
-| `make fmt` | `gofmt -w .` |
-| `make lint` | 检查 gofmt 与 `go vet` |
+| `make tools` | 安装固定版本的 golangci-lint、govulncheck、gitleaks 等工具 |
+| `make fmt` | gofumpt / goimports / gofmt |
+| `make lint` | golangci-lint、gofmt 与 `go vet` |
 | `make test-all` | `go test`、`go test -race`、`go vet` |
+| `make verify` | 格式、golangci-lint、race 测试、`govulncheck` 与密钥扫描 |
 
 - `pre-commit`：全局 hook → 暂存 Go 文件 gofmt → 密钥泄露检查（`.env`、非空密钥赋值、`ghp_`/`sk-` 令牌、飞书 Webhook）→ `go vet`。
 - `pre-push`：全局 hook → 待推送提交密钥检查 → gofmt → `go vet` → `go test`。
-- GitHub Actions 执行 gofmt、`go vet`、测试、race 测试和构建；PR 改了代码却没更新 `CHANGELOG.md`、`README.md` 或 `docs/` 时失败。
+- GitHub Actions 以 `contents: read` 执行 gofmt、`go vet`、golangci-lint、`govulncheck ./...`、gitleaks（含历史扫描）、测试、race 测试和构建；PR 改了代码却没更新 `CHANGELOG.md`、`README.md` 或 `docs/` 时失败。
 
 变更记录见 [CHANGELOG.md](CHANGELOG.md)。每次合入 `master` 请同步更新。
