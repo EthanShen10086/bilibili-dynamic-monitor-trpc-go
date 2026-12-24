@@ -4,7 +4,7 @@ updates:
     directory: "/"
     schedule:
       interval: semiannually
-      open-pull-requests-limit: 3
+    open-pull-requests-limit: 3
     groups:
       go-modules:
         patterns:
@@ -13,7 +13,7 @@ updates:
     directory: "/"
     schedule:
       interval: semiannually
-      open-pull-requests-limit: 3
+    open-pull-requests-limit: 3
     groups:
       github-actions:
         patterns:
