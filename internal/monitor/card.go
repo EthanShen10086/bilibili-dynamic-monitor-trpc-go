@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+const (
+	postKindForward = "forward"
+	postKindArticle = "article"
+	postKindLive    = "live"
+)
+
 type post struct {
 	ID           string
 	Author       string
@@ -15,6 +21,9 @@ type post struct {
 	Images       []string
 	Summary      string
 	Video        bool
+	Charging     bool
+	ChargingHint string
+	Kind         string
 	Bvid         string
 	Duration     int
 	DurationText string
@@ -79,6 +88,56 @@ func splitLead(text string) (lead, rest string) {
 	return "", text
 }
 
+func formatLeadBody(text string) string {
+	lead, rest := splitLead(text)
+	if lead != "" {
+		return "**" + escapeLark(lead) + "**\n\n" + escapeLark(rest)
+	}
+	return escapeLark(strings.TrimSpace(text))
+}
+
+func formatChargingHint(hint string) string {
+	lines := strings.Split(strings.ReplaceAll(hint, "\r\n", "\n"), "\n")
+	parts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		dup := false
+		for _, prev := range parts {
+			if prev == line || strings.Contains(prev, line) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			parts = append(parts, line)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func buildChargingBody(current post) string {
+	parts := []string{"⚡ **【充电专属】**"}
+	text := strings.TrimSpace(current.Text)
+	if text != "" {
+		lead, rest := splitLead(text)
+		if lead != "" {
+			parts = append(parts, "**"+escapeLark(lead)+"**\n\n"+escapeLark(rest))
+		} else if strings.TrimSpace(current.ChargingHint) != "" {
+			// 锁定态下仅有单行标题（如「持仓更新！」），加粗突出展示。
+			parts = append(parts, "**"+escapeLark(text)+"**")
+		} else {
+			parts = append(parts, escapeLark(text))
+		}
+	}
+	if hint := formatChargingHint(current.ChargingHint); hint != "" {
+		parts = append(parts, "🔒 "+escapeLark(hint))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 func buildCard(displayName string, fresh bool, current, previous post) card {
 	name := displayName
 	if name == "" {
@@ -90,25 +149,48 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if current.Video && fresh {
 		return buildVideoCard(name, current)
 	}
+	if current.Kind == postKindLive && fresh {
+		return buildLiveCard(name, current)
+	}
 	c := card{Link: current.Link(), Button: "查看动态", Images: uniqueImages(current.Images), CompactImages: true}
+	if current.Kind == postKindArticle {
+		c.Button = "阅读专栏"
+	}
 	if fresh {
-		c.Template = "green"
-		c.Title = "📢 " + name + " 发布了新动态"
-		lead, rest := splitLead(current.Text)
-		if lead != "" {
-			c.Body = "**" + escapeLark(lead) + "**\n\n" + escapeLark(rest)
-		} else {
-			c.Body = escapeLark(current.Text)
+		switch {
+		case current.Charging:
+			c.Template = "orange"
+			c.Title = "⚡ " + name + " 发布了充电专属动态"
+			c.Body = buildChargingBody(current)
+		case current.Kind == postKindForward:
+			c.Template = "indigo"
+			c.Title = "🔁 " + name + " 转发了动态"
+			c.Body = formatLeadBody(current.Text)
+		case current.Kind == postKindArticle:
+			c.Template = "wathet"
+			c.Title = "📝 " + name + " 发布了新专栏"
+			c.Body = formatLeadBody(current.Text)
+		default:
+			c.Template = "green"
+			c.Title = "📢 " + name + " 发布了新动态"
+			c.Body = formatLeadBody(current.Text)
 		}
 	} else {
 		c.Template = "yellow"
-		c.Title = "✏️ " + name + " 编辑了动态"
+		if current.Charging {
+			c.Title = "✏️ " + name + " 编辑了充电专属动态"
+		} else {
+			c.Title = "✏️ " + name + " 编辑了动态"
+		}
 		oldLead, oldRest := splitLead(previous.Text)
 		newLead, newRest := splitLead(current.Text)
 		if oldLead != "" && oldLead == newLead {
 			c.Body = "**" + escapeLark(newLead) + "**\n\n" + renderDiff(diffText(oldRest, newRest))
 		} else {
 			c.Body = renderDiff(diffText(previous.Text, current.Text))
+		}
+		if current.Charging {
+			c.Body = "⚡ **【充电专属】**\n\n" + c.Body
 		}
 	}
 	if strings.TrimSpace(c.Body) == "" {
@@ -138,6 +220,13 @@ func buildVideoCard(name string, current post) card {
 	if strings.TrimSpace(body) == "" {
 		body = "（无标题）"
 	}
+	template := "blue"
+	title := "📢 " + name + " 发布了新视频"
+	if current.Charging {
+		template = "orange"
+		title = "⚡ " + name + " 发布了充电专属视频"
+		body = "⚡ **【充电专属】**\n\n" + body
+	}
 	footer := ""
 	if when := current.When(); when != "" {
 		footer = "发布时间：" + escapeLark(when)
@@ -149,13 +238,34 @@ func buildVideoCard(name string, current post) card {
 		footer += "视频时长：" + length
 	}
 	return card{
-		Template: "blue",
-		Title:    "📢 " + name + " 发布了新视频",
+		Template: template,
+		Title:    title,
 		Body:     body,
 		Footer:   footer,
 		Link:     current.Link(),
 		Images:   uniqueImages(current.Images),
 		Button:   "点击观看",
+		Primary:  true,
+	}
+}
+
+func buildLiveCard(name string, current post) card {
+	body := formatLeadBody(current.Text)
+	if strings.TrimSpace(body) == "" {
+		body = "（正在直播）"
+	}
+	footer := ""
+	if when := current.When(); when != "" {
+		footer = "🕐 " + escapeLark(when)
+	}
+	return card{
+		Template: "red",
+		Title:    "🔴 " + name + " 分享了直播",
+		Body:     body,
+		Footer:   footer,
+		Link:     current.Link(),
+		Images:   uniqueImages(current.Images),
+		Button:   "进入直播间",
 		Primary:  true,
 	}
 }

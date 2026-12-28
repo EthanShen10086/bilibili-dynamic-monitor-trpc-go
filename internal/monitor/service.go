@@ -352,6 +352,19 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 			filled = true
 			syncNotifiedHash = true
 		}
+		if item.Charging && !known.Charging {
+			known.Charging = true
+			filled = true
+			syncNotifiedHash = true
+		}
+		if known.ChargingHint == "" && item.ChargingHint != "" {
+			known.ChargingHint = item.ChargingHint
+			filled = true
+		}
+		if known.Kind == "" && item.Kind != "" {
+			known.Kind = item.Kind
+			filled = true
+		}
 		if merged := mergeImages(known.Images, item.Images); len(merged) != len(known.Images) {
 			known.Images = merged
 			filled = true
@@ -410,6 +423,21 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	}
 	if current.Bvid == "" {
 		current.Bvid = item.Bvid
+	}
+	if item.Charging {
+		current.Charging = true
+	}
+	if current.ChargingHint == "" && item.ChargingHint != "" {
+		current.ChargingHint = item.ChargingHint
+	}
+	if current.Kind == "" && item.Kind != "" {
+		current.Kind = item.Kind
+	}
+	if current.Text == "" && item.Text != "" {
+		current.Text = item.Text
+	}
+	if current.Summary == "" && current.Charging {
+		current.Summary = "【充电专属】"
 	}
 	current.Pinned = item.Pinned
 	if item.PubTS > 0 {
