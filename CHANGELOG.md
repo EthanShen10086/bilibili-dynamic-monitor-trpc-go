@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### 修复
+- 飞书动态卡片配图在 `compact_width` 之外改用 `mode: crop_center`：长竖图显示为紧凑居中缩略图，少占聊天窗口高度，点击仍可预览原图。视频封面继续使用 `fit_horizontal` 铺满展示。
+
 ### 安全
 - Dockerfile 固定 `golang:1.26.12-alpine` 与 `alpine:3.22`，以 UID 10001 非 root 运行。
 - Go 升级到 1.26.12，并升级 `golang.org/x/net`、`golang.org/x/text`、`google.golang.org/protobuf` 等依赖，使 `govulncheck ./...` 可通过。
