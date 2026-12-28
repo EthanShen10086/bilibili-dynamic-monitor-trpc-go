@@ -121,6 +121,8 @@ func cardPayload(c card, keys []string) map[string]any {
 			"preview": true,
 		}
 		if c.CompactImages {
+			// 动态配图：紧凑宽度 + 居中裁剪，长竖图只显示缩略图，点击 preview 仍可看原图。
+			img["mode"] = "crop_center"
 			img["compact_width"] = true
 		}
 		elements = append(elements, img)
