@@ -24,6 +24,7 @@ type post struct {
 	Charging     bool
 	ChargingHint string
 	Kind         string
+	Additional   string
 	Bvid         string
 	Duration     int
 	DurationText string
@@ -199,6 +200,7 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 	if len([]rune(c.Body)) > 3500 {
 		c.Body = string([]rune(c.Body)[:3500]) + "…"
 	}
+	c.Body = withAdditional(c.Body, current)
 	if when := current.When(); when != "" {
 		c.Footer = "🕐 " + escapeLark(when)
 	}
@@ -227,6 +229,7 @@ func buildVideoCard(name string, current post) card {
 		title = "⚡ " + name + " 发布了充电专属视频"
 		body = "⚡ **【充电专属】**\n\n" + body
 	}
+	body = withAdditional(body, current)
 	footer := ""
 	if when := current.When(); when != "" {
 		footer = "发布时间：" + escapeLark(when)
@@ -254,6 +257,7 @@ func buildLiveCard(name string, current post) card {
 	if strings.TrimSpace(body) == "" {
 		body = "（正在直播）"
 	}
+	body = withAdditional(body, current)
 	footer := ""
 	if when := current.When(); when != "" {
 		footer = "🕐 " + escapeLark(when)

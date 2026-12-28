@@ -365,6 +365,11 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 			known.Kind = item.Kind
 			filled = true
 		}
+		// 附加卡片不参与 fingerprint：升级回填或预约人数变化都只静默更新，不发编辑通知。
+		if item.Additional != "" && known.Additional != item.Additional {
+			known.Additional = item.Additional
+			filled = true
+		}
 		if merged := mergeImages(known.Images, item.Images); len(merged) != len(known.Images) {
 			known.Images = merged
 			filled = true
@@ -432,6 +437,10 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	}
 	if current.Kind == "" && item.Kind != "" {
 		current.Kind = item.Kind
+	}
+	// 详情接口没有附加卡片时，保留列表接口解析出的附加卡片。
+	if current.Additional == "" && item.Additional != "" {
+		current.Additional = item.Additional
 	}
 	if current.Text == "" && item.Text != "" {
 		current.Text = item.Text
@@ -527,6 +536,11 @@ func (a *app) storePost(current post, known row, existed, first bool) (post, err
 	saved.NotifiedHash = known.NotifiedHash
 	saved.PinNotified = known.PinNotified
 	saved.Delivered = known.Delivered
+	if current.Additional == "" && known.Additional != "" {
+		// 本次响应没有带附加卡片时，不抹掉已记录的附加卡片。
+		current.Additional = known.Additional
+		saved.Additional = known.Additional
+	}
 	textChanged := contentChanged(current, known.post)
 	pinChanged := current.PinRPID != "" && current.PinRPID != known.PinNotified
 	if !textChanged && !pinChanged {

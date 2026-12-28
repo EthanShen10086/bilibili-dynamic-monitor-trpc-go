@@ -380,7 +380,8 @@ type feedOrigItem struct {
 			Desc struct {
 				Text string `json:"text"`
 			} `json:"desc"`
-			Major feedMajor `json:"major"`
+			Major      feedMajor      `json:"major"`
+			Additional *rawAdditional `json:"additional"`
 		} `json:"module_dynamic"`
 	} `json:"modules"`
 }
@@ -541,7 +542,8 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 						Desc struct {
 							Text string `json:"text"`
 						} `json:"desc"`
-						Major feedMajor `json:"major"`
+						Major      feedMajor      `json:"major"`
+						Additional *rawAdditional `json:"additional"`
 					} `json:"module_dynamic"`
 				} `json:"modules"`
 				Orig *feedOrigItem `json:"orig"`
@@ -696,6 +698,11 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 			}
 		}
 		ready := (video || kind == postKindLive || kind == postKindForward) && bodyText != ""
+		additional := encodeAdditional(summarizeAdditional(item.Modules.Dynamic.Additional))
+		if additional == "" && kind == postKindForward && item.Orig != nil {
+			// 转发动态的附加卡片挂在原动态上。
+			additional = encodeAdditional(summarizeAdditional(item.Orig.Modules.Dynamic.Additional))
+		}
 		posts = append(posts, post{
 			ID:           item.ID,
 			Author:       item.Modules.Author.Name,
@@ -708,6 +715,7 @@ func parseSpaceFeed(body []byte) ([]post, error) {
 			Charging:     charging,
 			ChargingHint: chargingHint,
 			Kind:         kind,
+			Additional:   additional,
 			Bvid:         bvid,
 			Duration:     archiveSeconds(archive.Duration, archive.DurationText),
 			DurationText: strings.TrimSpace(archive.DurationText),
@@ -909,6 +917,9 @@ func parseDetail(body []byte) (post, error) {
 				p.Charging = true
 			}
 		}
+		if p.Additional == "" && module.Additional != nil {
+			p.Additional = encodeAdditional(summarizeAdditional(module.Additional))
+		}
 		if module.Blocked != nil {
 			if isChargingSignal(p.Charging, "", "", "", module.Blocked) {
 				p.Charging = true
@@ -926,6 +937,9 @@ func parseDetail(body []byte) (post, error) {
 			continue
 		}
 		for _, para := range module.Content.Paragraphs {
+			if p.Additional == "" {
+				p.Additional = encodeAdditional(summarizeLinkCard(para.LinkCard))
+			}
 			p.Images = appendParagraphImages(p.Images, para.Pic, para.Pics)
 			writeParagraphText(&text, para)
 		}
@@ -975,8 +989,9 @@ type detailModule struct {
 			Text string `json:"text"`
 		} `json:"icon_badge"`
 	} `json:"module_author"`
-	Blocked *blockedInfo `json:"module_blocked"`
-	Content *struct {
+	Blocked    *blockedInfo   `json:"module_blocked"`
+	Additional *rawAdditional `json:"module_additional"`
+	Content    *struct {
 		Paragraphs []detailParagraph `json:"paragraphs"`
 	} `json:"module_content"`
 }
@@ -992,6 +1007,7 @@ type detailParagraph struct {
 			Nodes []detailNode `json:"nodes"`
 		} `json:"items"`
 	} `json:"list"`
+	LinkCard *detailLinkCard `json:"link_card"`
 }
 
 type detailNode struct {
