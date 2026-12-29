@@ -321,8 +321,11 @@ func buildPinCard(displayName string, current post) card {
 		when = time.Unix(current.PinAt, 0).In(time.FixedZone("Asia/Shanghai", 8*60*60)).Format("2006-01-02 15:04")
 	}
 	body := escapeLark(current.PinText) + "\n\n评论者：" + escapeLark(current.PinUser) + " | 👍 " + strconv.Itoa(current.PinLikes) + " | 💬 " + strconv.Itoa(current.PinReplies)
+	if topic := pinTopicLabel(current); topic != "" {
+		body += "\n所属动态：" + escapeLark(topic)
+	}
 	if when != "" {
-		body += "\n\n🕐 " + when
+		body += "\n\n🕐 评论时间：" + when
 	}
 	return card{
 		Template: "orange",
@@ -332,4 +335,19 @@ func buildPinCard(displayName string, current post) card {
 		Button:   "查看动态",
 		Primary:  true,
 	}
+}
+
+func pinTopicLabel(p post) string {
+	s := strings.TrimSpace(p.Summary)
+	if s == "" {
+		s = strings.TrimSpace(p.Text)
+	}
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	runes := []rune(s)
+	if len(runes) > 60 {
+		return string(runes[:60]) + "…"
+	}
+	return s
 }
