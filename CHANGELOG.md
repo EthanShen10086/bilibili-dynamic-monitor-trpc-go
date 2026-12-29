@@ -20,7 +20,7 @@
 - 修复 `releaseRecent` 在 `flush` 之前重复入队已入库新动态，导致每条新动态产生两次 `card_queued` 且新视频重复提交转写的问题。
 - 修复 `outbox` 出队排序：按数值 `opus_id` 升序及 `new` → `edit` → `pin` 固定顺序发送，避免字符串排序和字母序导致编辑/置顶乱序。
 - 置顶评论飞书卡片补充「所属动态」摘要并将底部时间标明为「评论时间」（B 站评论接口返回评论发布时间而非置顶操作时间），避免误以为推送乱序。
-- 飞书动态卡片配图在 `compact_width` 之外改用 `mode: crop_center`：长竖图显示为紧凑居中缩略图，少占聊天窗口高度，点击仍可预览原图。视频封面继续使用 `fit_horizontal` 铺满展示。
+- 修复飞书动态卡片竖屏配图未真正裁剪成紧凑方图的问题：改用飞书卡片 JSON 1.0 官方字段 `scale_type: "crop_center"` + `size: "large"`（160×160 居中方图缩略图，不再使用历史字段 `mode: "crop_center"` + `compact_width: true`），点击 `preview: true` 仍可预览完整原图；视频/直播封面继续使用 `mode: "fit_horizontal"` 铺满展示。
 
 ### 安全
 - Dockerfile 固定 `golang:1.26.12-alpine` 与 `alpine:3.22`，以 UID 10001 非 root 运行。

@@ -117,13 +117,15 @@ func cardPayload(c card, keys []string) map[string]any {
 			"tag":     "img",
 			"img_key": key,
 			"alt":     map[string]string{"tag": "plain_text", "content": "配图"},
-			"mode":    "fit_horizontal",
 			"preview": true,
 		}
 		if c.CompactImages {
-			// 动态配图：紧凑宽度 + 居中裁剪，长竖图只显示缩略图，点击 preview 仍可看原图。
-			img["mode"] = "crop_center"
-			img["compact_width"] = true
+			// 动态配图：使用飞书卡片 JSON 1.0 官方字段 scale_type + size（large = 160x160 居中方图裁剪），
+			// 避免历史字段 mode=crop_center + compact_width=true 对竖屏长图不裁剪的问题；点击 preview 仍可看原图。
+			img["scale_type"] = "crop_center"
+			img["size"] = "large"
+		} else {
+			img["mode"] = "fit_horizontal"
 		}
 		elements = append(elements, img)
 	}
