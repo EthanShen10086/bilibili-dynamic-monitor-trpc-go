@@ -386,7 +386,7 @@ func TestCardPayloadEmbedsPreviewImages(t *testing.T) {
 		m := el.(map[string]any)
 		if m["tag"] == "img" {
 			imgs++
-			if m["preview"] != true || m["img_key"] == "" || m["compact_width"] != true || m["mode"] != "crop_center" {
+			if m["preview"] != true || m["img_key"] == "" || m["scale_type"] != "crop_center" || m["size"] != "large" || m["mode"] != nil || m["compact_width"] != nil {
 				t.Fatalf("img %+v", m)
 			}
 		}
@@ -509,10 +509,10 @@ func TestFourCardPayloadsMatchOldBot(t *testing.T) {
 					t.Fatalf("preview %+v", m)
 				}
 				compact := template != "blue"
-				if compact && (m["compact_width"] != true || m["mode"] != "crop_center") {
-					t.Fatalf("dynamic image should stay compact crop_center %+v", m)
+				if compact && (m["scale_type"] != "crop_center" || m["size"] != "large" || m["mode"] != nil || m["compact_width"] != nil) {
+					t.Fatalf("dynamic image should use scale_type=crop_center size=large %+v", m)
 				}
-				if !compact && (m["compact_width"] == true || m["mode"] != "fit_horizontal") {
+				if !compact && (m["scale_type"] != nil || m["size"] != nil || m["compact_width"] != nil || m["mode"] != "fit_horizontal") {
 					t.Fatalf("video cover should stay wide fit_horizontal %+v", m)
 				}
 			}
