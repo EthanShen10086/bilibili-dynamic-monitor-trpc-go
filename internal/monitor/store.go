@@ -198,7 +198,9 @@ func (s *store) Pending() (int, error) {
 }
 
 func (s *store) Jobs() ([]job, error) {
-	rows, err := s.db.Query(`SELECT kind, current, previous FROM outbox ORDER BY opus_id, kind`)
+	rows, err := s.db.Query(`SELECT kind, current, previous FROM outbox
+ORDER BY CAST(opus_id AS INTEGER), opus_id,
+  CASE kind WHEN 'new' THEN 0 WHEN 'edit' THEN 1 WHEN 'pin' THEN 2 ELSE 3 END`)
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +362,11 @@ func (s *store) KeepOld(cutoff int64) error {
 }
 
 func (s *store) UnsentSince(cutoff int64) ([]post, error) {
-	rows, err := s.db.Query(`SELECT opus_id, pub_ts, pub_label, author, summary, text, images, comment_type, comment_id, video, duration, jump, bvid, charging, charging_hint, kind, additional FROM dynamics WHERE delivered = 0 AND pub_ts >= ? ORDER BY pub_ts`, cutoff)
+	rows, err := s.db.Query(`SELECT d.opus_id, d.pub_ts, d.pub_label, d.author, d.summary, d.text, d.images, d.comment_type, d.comment_id, d.video, d.duration, d.jump, d.bvid, d.charging, d.charging_hint, d.kind, d.additional
+FROM dynamics d
+WHERE d.delivered = 0 AND d.pub_ts >= ?
+  AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.opus_id = d.opus_id AND o.kind = 'new')
+ORDER BY d.pub_ts, CAST(d.opus_id AS INTEGER), d.opus_id`, cutoff)
 	if err != nil {
 		return nil, err
 	}

@@ -370,6 +370,11 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 			known.Additional = item.Additional
 			filled = true
 		}
+		if known.CommentID == "" && item.CommentID != "" {
+			known.CommentType = item.CommentType
+			known.CommentID = item.CommentID
+			filled = true
+		}
 		if merged := mergeImages(known.Images, item.Images); len(merged) != len(known.Images) {
 			known.Images = merged
 			filled = true
@@ -401,7 +406,14 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		if err := a.pause(ctx); err != nil {
 			return post{}, err
 		}
-		return a.storePost(item, known, ok, first)
+		if ok && item.CommentID == "" && known.CommentID != "" {
+			item.CommentType = known.CommentType
+			item.CommentID = known.CommentID
+		}
+		if err := a.fillPin(ctx, &item); err != nil {
+			return post{}, err
+		}
+		return a.storePost(item, known, ok, first, true)
 	}
 	if err := a.pause(ctx); err != nil {
 		return post{}, err
@@ -461,7 +473,7 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	if err := a.fillPin(ctx, &current); err != nil {
 		return post{}, err
 	}
-	return a.storePost(current, known, ok, first)
+	return a.storePost(current, known, ok, first, true)
 }
 
 func (a *app) syncPin(ctx context.Context, known row, first bool) (post, error) {
@@ -472,7 +484,7 @@ func (a *app) syncPin(ctx context.Context, known row, first bool) (post, error) 
 	if err := a.fillPin(ctx, &current); err != nil {
 		return post{}, err
 	}
-	return a.storePost(current, known, true, first)
+	return a.storePost(current, known, true, first, false)
 }
 
 func (a *app) pause(ctx context.Context) error {
@@ -508,10 +520,14 @@ func (a *app) fillPin(ctx context.Context, current *post) error {
 	return nil
 }
 
-func (a *app) storePost(current post, known row, existed, first bool) (post, error) {
+func (a *app) storePost(current post, known row, existed, first, detailRefreshed bool) (post, error) {
 	now := a.now()
 	hash := fingerprint(current)
-	saved := row{post: current, Hash: hash, DetailAt: now, PinChecked: now}
+	detailAt := now
+	if existed && !detailRefreshed {
+		detailAt = known.DetailAt
+	}
+	saved := row{post: current, Hash: hash, DetailAt: detailAt, PinChecked: now}
 	if !existed {
 		agedPin := current.Pinned && current.PubTS > 0 && now.Unix()-current.PubTS > 48*3600
 		age := now.Unix() - current.PubTS
