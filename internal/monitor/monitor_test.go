@@ -382,17 +382,30 @@ func TestCardPayloadEmbedsPreviewImages(t *testing.T) {
 	}
 	elements := payload["card"].(map[string]any)["elements"].([]any)
 	imgs := 0
+	albums := 0
 	for _, el := range elements {
 		m := el.(map[string]any)
 		if m["tag"] == "img" {
 			imgs++
-			if m["preview"] != true || m["img_key"] == "" || m["scale_type"] != "crop_center" || m["size"] != "large" || m["mode"] != nil || m["compact_width"] != nil {
-				t.Fatalf("img %+v", m)
+		}
+		if m["tag"] == "img_combination" {
+			albums++
+			if m["combination_mode"] != "trisect" || m["corner_radius"] != "8px" {
+				t.Fatalf("album %+v", m)
+			}
+			list := m["img_list"].([]any)
+			if len(list) != 3 {
+				t.Fatalf("album images %d", len(list))
+			}
+			for i, item := range list {
+				if item.(map[string]any)["img_key"] != "img_v2_preview_"+strconv.Itoa(i+1) {
+					t.Fatalf("album order %+v", list)
+				}
 			}
 		}
 	}
-	if imgs != 3 {
-		t.Fatalf("img count %d payload %s", imgs, text)
+	if imgs != 0 || albums != 1 {
+		t.Fatalf("img count %d album count %d payload %s", imgs, albums, text)
 	}
 	action := elements[len(elements)-1].(map[string]any)
 	btn := action["actions"].([]any)[0].(map[string]any)
@@ -501,6 +514,15 @@ func TestFourCardPayloadsMatchOldBot(t *testing.T) {
 		footerAt := -1
 		for i, el := range elements {
 			m := el.(map[string]any)
+			if m["tag"] == "img_combination" {
+				// 第一条卡片有 3 张动态配图，应合成一个三列相册。
+				if imgAt < 0 {
+					imgAt = i
+				}
+				if template != "green" || m["combination_mode"] != "trisect" || len(m["img_list"].([]any)) != 3 {
+					t.Fatalf("three dynamic images should use trisect album %+v", m)
+				}
+			}
 			if m["tag"] == "img" {
 				if imgAt < 0 {
 					imgAt = i
