@@ -25,6 +25,7 @@ type Config struct {
 	AppID              string
 	AppSecret          string
 	SessData           string
+	Cookie             string
 	SQLitePath         string
 	TranscriptEnabled  bool
 	TranscriptTarget   string
@@ -193,6 +194,7 @@ func LoadConfig(root string) (Config, error) {
 		AppID:              strings.TrimSpace(os.Getenv("FEISHU_APP_ID")),
 		AppSecret:          strings.TrimSpace(os.Getenv("FEISHU_APP_SECRET")),
 		SessData:           strings.TrimSpace(os.Getenv("BILIBILI_SESSDATA")),
+		Cookie:             strings.TrimSpace(os.Getenv("BILIBILI_COOKIE")),
 		SQLitePath:         sqlitePath,
 		TranscriptEnabled:  f.Transcript.Enabled,
 		TranscriptTarget:   transcriptTarget,
