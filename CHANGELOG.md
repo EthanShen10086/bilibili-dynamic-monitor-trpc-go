@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 优化（3 分钟及时性上限、自适应轮询调速与健康状态去抖）
+- **空列表软风控退避硬上限 180s（`internal/monitor/backoff.go`）**：`empty_feed` 退避收紧为 `75s → 110s → 150s → 上限 180s`（±10% 抖动并硬钳位 `<= 180s`），严格守住 3 分钟及时性红线。
+- **滑动窗口自适应轮询调速与策略建议指标（`internal/monitor/adaptive_policy.go`）**：
+  - 维护近 20 次 `feed_space` 结果滑动窗口；当 `empty_feed` 比例 > 40%（>= 5 样本）时，基础轮询间隔在 `60s → 75s → 90s → 上限 110s` 间平滑调慢减压，低于 15% 时自动回落至 `60s`，每次调速记录结构化 `policy_adjusted` 事件。
+  - 新增 Prometheus 指标 `dynamic_monitor_adaptive_interval_seconds` 与 `dynamic_monitor_policy_advisory{reason="need_sessdata"}`（匿名模式下持续 >=10 次轮询且 `empty_feed >= 50%` 时置 1，明确提示匿名风控已触及 B 站服务端上限、建议本机配置只读小号 `BILIBILI_SESSDATA`）。
+- **修复 `Status.Health()` 瞬时 `empty_feed` 误报 UNHEALTHY（`internal/monitor/service.go`）**：仅当最近一次成功拉取列表 `LastListOK` 在 4 分钟内且错误仅为瞬时 `empty_feed` 时保持 `business` 健康；任意硬错误（`412`/`-352`/飞书/DB）或连续 `empty_feed >= 4 分钟` 立即转 `UNHEALTHY`。
+
 ### 新增与优化（B 站防风控策略升级）
 - **真实浏览器会话指纹与自动 Ticket 刷新（`internal/monitor/bili_session.go`）**：
   - `biliClient` 启用持久化 `net/http/cookiejar`，完整保留 B 站响应的 `Set-Cookie`，并固定单会话 `b_nut`（不再每次请求改写当前时间戳）。

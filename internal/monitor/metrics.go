@@ -10,6 +10,8 @@ type Metrics interface {
 	ObserveBiliAPI(endpoint, outcome string, d time.Duration)
 	IncBiliRiskEvent(endpoint, code string)
 	SetBiliRiskBackoff(d time.Duration)
+	SetAdaptiveInterval(d time.Duration)
+	SetPolicyAdvisory(reason string, active bool)
 	ObserveFeishu(op, outcome string, d time.Duration)
 	IncImageCache(result string)
 }

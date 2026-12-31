@@ -31,6 +31,8 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 	telemetry.IncBiliRiskEvent("feed_space", "412")
 	telemetry.IncBiliRiskEvent("feed_space", "empty_feed")
 	telemetry.SetBiliRiskBackoff(120 * time.Second)
+	telemetry.SetAdaptiveInterval(90 * time.Second)
+	telemetry.SetPolicyAdvisory("need_sessdata", true)
 	telemetry.ObserveFeishu("webhook", "ok", 80*time.Millisecond)
 	telemetry.IncImageCache("mem_hit")
 	telemetry.IncImageCache("db_hit")
@@ -51,6 +53,8 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 		`dynamic_monitor_bili_risk_events_total{code="412",endpoint="feed_space"} 1`,
 		`dynamic_monitor_bili_risk_events_total{code="empty_feed",endpoint="feed_space"} 1`,
 		`dynamic_monitor_bili_risk_backoff_seconds 120`,
+		`dynamic_monitor_adaptive_interval_seconds 90`,
+		`dynamic_monitor_policy_advisory{reason="need_sessdata"} 1`,
 		`dynamic_monitor_feishu_requests_total{op="webhook",outcome="ok"} 1`,
 		`dynamic_monitor_feishu_duration_seconds_count{op="webhook"} 1`,
 		`dynamic_monitor_image_cache_total{result="mem_hit"} 1`,

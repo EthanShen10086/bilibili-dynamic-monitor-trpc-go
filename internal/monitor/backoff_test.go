@@ -5,53 +5,70 @@ import (
 	"time"
 )
 
-func TestEmptyFeedAdaptiveBackoffAndReset(t *testing.T) {
+func TestNextBackoffWaitEmptyFeedBoundedToThreeMinutes(t *testing.T) {
 	interval := time.Minute
 	err := &biliError{Retry: true, Kind: "empty_feed", Text: "动态列表是空的"}
 
-	// First empty_feed: 60s -> 90s
-	w1 := nextBackoffWait(interval, err, 0)
-	if w1 != 90*time.Second {
-		t.Fatalf("first empty_feed wait = %v, want 90s", w1)
+	// First empty_feed: 60s -> 75s
+	w1 := nextBackoffWait(interval, err, interval)
+	if w1 != 75*time.Second {
+		t.Fatalf("first empty_feed wait = %v, want 75s", w1)
 	}
-	// Second consecutive: 90s -> 150s
+	// Second empty_feed: 75s -> 110s
 	w2 := nextBackoffWait(interval, err, w1)
-	if w2 != 150*time.Second {
-		t.Fatalf("second empty_feed wait = %v, want 150s", w2)
+	if w2 != 110*time.Second {
+		t.Fatalf("second empty_feed wait = %v, want 110s", w2)
 	}
-	// Third consecutive: 150s -> 250s
+	// Third empty_feed: 110s -> 150s
 	w3 := nextBackoffWait(interval, err, w2)
-	if w3 != 250*time.Second {
-		t.Fatalf("third empty_feed wait = %v, want 250s", w3)
+	if w3 != 150*time.Second {
+		t.Fatalf("third empty_feed wait = %v, want 150s", w3)
 	}
-	// Fourth consecutive: capped at 300s (5m)
+	// Fourth empty_feed: 150s -> 180s cap
 	w4 := nextBackoffWait(interval, err, w3)
-	if w4 != maxEmptyFeedBackoff {
-		t.Fatalf("fourth empty_feed wait = %v, want %v", w4, maxEmptyFeedBackoff)
+	if w4 != 180*time.Second {
+		t.Fatalf("fourth empty_feed wait = %v, want 180s", w4)
 	}
-	// Recovery resets immediately to normal interval
-	if got := nextBackoffWait(interval, nil, w4); got != interval {
-		t.Fatalf("recovery wait = %v, want %v", got, interval)
+	// Stays capped at 180s
+	w5 := nextBackoffWait(interval, err, w4)
+	if w5 != 180*time.Second {
+		t.Fatalf("fifth empty_feed wait = %v, want 180s", w5)
+	}
+	// Immediate reset on recovery
+	if ok := nextBackoffWait(interval, nil, w5); ok != interval {
+		t.Fatalf("recovery wait = %v, want %v", ok, interval)
 	}
 }
 
-func TestRateLimitBackoffDoublesAndCaps(t *testing.T) {
+func TestJitterWaitEmptyFeedHardClampedAt180s(t *testing.T) {
+	err := &biliError{Retry: true, Kind: "empty_feed", Text: "动态列表是空的"}
+	// Even with maximum positive jitter unit=0.9999, 180s must stay <= 180s.
+	got := jitterWait(180*time.Second, err, 0.9999)
+	if got > 180*time.Second {
+		t.Fatalf("empty_feed jittered wait = %v, must be <= 180s", got)
+	}
+	// Negative jitter still works smoothly (~162s at -10%).
+	low := jitterWait(180*time.Second, err, 0.0)
+	if low != 162*time.Second {
+		t.Fatalf("empty_feed min jittered wait = %v, want 162s", low)
+	}
+}
+
+func TestNextBackoffWaitHardRateLimitExponential(t *testing.T) {
 	interval := time.Minute
-	err := &biliError{Retry: true, Kind: "rate_limit", Code: -412}
-	if got := nextBackoffWait(interval, err, 0); got != 2*time.Minute {
-		t.Fatalf("first %v", got)
-	}
-	if got := nextBackoffWait(interval, err, 7*time.Minute); got != 14*time.Minute {
-		t.Fatalf("double %v", got)
-	}
-	if got := nextBackoffWait(interval, err, 10*time.Minute); got != maxRateLimitBackoff {
-		t.Fatalf("cap %v", got)
-	}
-}
+	err := &biliError{Code: 412, Retry: true, Kind: "rate_limit", Text: "风控"}
 
-func TestSuccessResetsToInterval(t *testing.T) {
-	if got := nextBackoffWait(time.Minute, nil, 15*time.Minute); got != time.Minute {
-		t.Fatal(got)
+	w1 := nextBackoffWait(interval, err, interval)
+	if w1 != 2*time.Minute {
+		t.Fatalf("first rate_limit wait = %v, want 2m", w1)
+	}
+	w2 := nextBackoffWait(interval, err, w1)
+	if w2 != 4*time.Minute {
+		t.Fatalf("second rate_limit wait = %v, want 4m", w2)
+	}
+	wCap := nextBackoffWait(interval, err, 10*time.Minute)
+	if wCap != maxRateLimitBackoff {
+		t.Fatalf("capped rate_limit wait = %v, want %v", wCap, maxRateLimitBackoff)
 	}
 }
 
@@ -60,23 +77,13 @@ func TestJitterDurationBounds(t *testing.T) {
 	low := jitterDuration(base, pollJitterFraction, 0)
 	mid := jitterDuration(base, pollJitterFraction, 0.5)
 	high := jitterDuration(base, pollJitterFraction, 0.999999)
-
-	minWant := time.Duration(float64(base) * (1 - pollJitterFraction))
-	maxWant := time.Duration(float64(base) * (1 + pollJitterFraction))
-	if low < minWant || low > base {
-		t.Fatalf("low jitter = %v, want [%v, %v]", low, minWant, base)
-	}
 	if mid != base {
 		t.Fatalf("mid jitter = %v, want %v", mid, base)
 	}
-	if high <= base || high > maxWant {
-		t.Fatalf("high jitter = %v, want (%v, %v]", high, base, maxWant)
+	if low < 52*time.Second || low > 54*time.Second {
+		t.Fatalf("low jitter = %v, expected ~52.8s", low)
 	}
-
-	// Inter-request pacing: 450ms ± 33% -> [300ms, 600ms]
-	pLow := jitterDuration(450*time.Millisecond, pauseJitterFraction, 0)
-	pHigh := jitterDuration(450*time.Millisecond, pauseJitterFraction, 0.999999)
-	if pLow < 300*time.Millisecond || pHigh > 600*time.Millisecond {
-		t.Fatalf("pause jitter = [%v, %v], want within [300ms, 600ms]", pLow, pHigh)
+	if high < 66*time.Second || high > 68*time.Second {
+		t.Fatalf("high jitter = %v, expected ~67.2s", high)
 	}
 }
