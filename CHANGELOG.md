@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### 新增与优化（B 站防风控策略升级）
+- **真实浏览器会话指纹与自动 Ticket 刷新（`internal/monitor/bili_session.go`）**：
+  - `biliClient` 启用持久化 `net/http/cookiejar`，完整保留 B 站响应的 `Set-Cookie`，并固定单会话 `b_nut`（不再每次请求改写当前时间戳）。
+  - 自动调用 `/x/frontend/finger/spi` 引导并持久化真实 `buvid3` / `buvid4`（自动升级历史伪造时间戳 `buvid3`），并通过 `POST /bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket`（标准 HMAC-SHA256 `hexsign`）自动签发与缓存 `bili_ticket`（到期前提前刷新，失败优雅降级不阻塞启动）。
+  - 支持可选 `BILIBILI_COOKIE` 与既有 `BILIBILI_SESSDATA` 合并，永不覆盖用户自配认证 Cookie；触发 `empty_feed` / `412` / `-352` 时失效 WBI 并按 5 分钟冷却上限安全刷新会话，避免高频刷 `spi`/`GenWebTicket`。
+  - 统一补齐 Chrome-on-macOS 一致请求头（`Sec-Ch-Ua*`、`Sec-Fetch-*`、`Origin`、`Accept-Language`），并在日志脱敏中补充屏蔽 `buvid4` 与 `bili_ticket`。
+- **自然轮询抖动、空列表平滑退避与请求间隔节奏控制**：
+  - 轮询间隔加入 ±12% 自然抖动（60s 周期落在约 53s–67s），消除机械整点抓取特征；单轮询内 B 站 API 请求间隔调整为 300ms–600ms 抖动节奏。
+  - `empty_feed` 软风控升级为平滑自适应退避（90s → 150s → 250s → 上限 300s，配合抖动），一旦轮询恢复正常立即回到 ~60s 周期，兼顾监控及时性与低风控率。
+
 ### 新增（可观测性、风控/OOM 监控、日志轮转与硬性质量门禁）
 - **业务黄金指标、B 站风控与 OOM/性能观测（`:19039/metrics`）**：
   - 新增 Prometheus 指标：`dynamic_monitor_publish_to_push_seconds`（端到端发布到推送延迟直方图，自动钳位负值）、`dynamic_monitor_poll_duration_seconds`（轮询耗时）、`dynamic_monitor_bili_api_requests_total` / `dynamic_monitor_bili_api_duration_seconds`、`dynamic_monitor_bili_risk_events_total`（显式追踪 HTTP `412`/`403`/`429`、B 站风控码 `-352`/`-401`/`-412`/`-509`/`-799` 及软风控 `empty_feed`）、`dynamic_monitor_bili_risk_backoff_seconds`（当前风控退避冷却时长）、`dynamic_monitor_feishu_requests_total` / `dynamic_monitor_feishu_duration_seconds`、`dynamic_monitor_image_cache_total`（`mem_hit`/`db_hit`/`miss`）、`dynamic_monitor_process_rss_bytes` 与 `dynamic_monitor_process_start_time_seconds`（跨平台支持 macOS RSS 与重启/疑 OOM 检测）。

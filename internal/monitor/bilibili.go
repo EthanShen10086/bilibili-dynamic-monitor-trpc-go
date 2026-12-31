@@ -18,6 +18,11 @@ import (
 	"time"
 )
 
+const (
+	chromeUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	chromeSecChUA   = `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`
+)
+
 var mixinTab = [...]int{
 	46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
 	33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
@@ -94,23 +99,43 @@ func (e *biliError) Error() string {
 }
 
 type biliClient struct {
-	HTTP     *http.Client
-	Buvid    string
-	Sessdata string
-	Now      func() time.Time
-	Metrics  Metrics
-	mu       sync.Mutex
-	mixin    string
-	expiry   time.Time
+	HTTP             *http.Client
+	Buvid            string
+	Buvid4           string
+	Sessdata         string
+	UserCookie       string
+	SessionCooldown  time.Duration
+	OnSessionPersist func(buvid3, buvid4 string)
+	OnSessionEvent   func(event string, details map[string]any)
+	Now              func() time.Time
+	Metrics          Metrics
+
+	mu                 sync.Mutex
+	mixin              string
+	expiry             time.Time
+	bNut               string
+	biliTicket         string
+	ticketExpiry       time.Time
+	spiExpiry          time.Time
+	lastSessionRefresh time.Time
+	sessionBooted      bool
 }
 
 func newBiliClient(buvid, sessdata string) *biliClient {
-	return &biliClient{
-		HTTP:     &http.Client{Timeout: 15 * time.Second},
-		Buvid:    buvid,
-		Sessdata: strings.TrimSpace(sessdata),
-		Now:      time.Now,
+	now := time.Now()
+	c := &biliClient{
+		HTTP: &http.Client{
+			Timeout: 15 * time.Second,
+			Jar:     newCookieJar(),
+		},
+		Buvid:           strings.TrimSpace(buvid),
+		Sessdata:        strings.TrimSpace(sessdata),
+		SessionCooldown: defaultSessionRefreshCooldown,
+		Now:             time.Now,
+		bNut:            strconv.FormatInt(now.Unix(), 10),
 	}
+	c.syncJarCookies()
+	return c
 }
 
 func (c *biliClient) now() time.Time {
@@ -121,6 +146,7 @@ func (c *biliClient) now() time.Time {
 }
 
 func (c *biliClient) signed(ctx context.Context, raw string, params map[string]string, referer string) ([]byte, error) {
+	c.ensureSession(ctx)
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		mixin, err := c.wbi(ctx, attempt > 0)
@@ -131,9 +157,12 @@ func (c *biliClient) signed(ctx context.Context, raw string, params map[string]s
 		body, err := c.get(ctx, raw+"?"+query, referer)
 		if err != nil {
 			var be *biliError
-			if errors.As(err, &be) && be.Code == -352 && attempt == 0 {
-				last = err
-				continue
+			if errors.As(err, &be) && (be.Code == -352 || be.Code == -http.StatusPreconditionFailed) {
+				c.onRiskEvent(ctx, strconv.Itoa(be.Code))
+				if be.Code == -352 && attempt == 0 {
+					last = err
+					continue
+				}
 			}
 			return nil, err
 		}
@@ -160,10 +189,13 @@ func cloneParams(in map[string]string) map[string]string {
 
 func (c *biliClient) wbi(ctx context.Context, force bool) (string, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !force && c.mixin != "" && c.now().Before(c.expiry) {
-		return c.mixin, nil
+		mixin := c.mixin
+		c.mu.Unlock()
+		return mixin, nil
 	}
+	c.mu.Unlock()
+
 	body, err := c.do(ctx, "https://api.bilibili.com/x/web-interface/nav", "https://www.bilibili.com/", false)
 	if err != nil {
 		return "", err
@@ -179,9 +211,12 @@ func (c *biliClient) wbi(ctx context.Context, force bool) (string, error) {
 	if json.Unmarshal(body, &nav) != nil || nav.Data.WBI.Img == "" || nav.Data.WBI.Sub == "" {
 		return "", &biliError{Code: -1, Text: "拿不到 B 站签名参数", Retry: true}
 	}
-	c.mixin = mixinKey(urlKey(nav.Data.WBI.Img), urlKey(nav.Data.WBI.Sub))
+	mixin := mixinKey(urlKey(nav.Data.WBI.Img), urlKey(nav.Data.WBI.Sub))
+	c.mu.Lock()
+	c.mixin = mixin
 	c.expiry = c.now().Add(30 * time.Minute)
-	return c.mixin, nil
+	c.mu.Unlock()
+	return mixin, nil
 }
 
 func urlKey(raw string) string {
@@ -196,35 +231,45 @@ func (c *biliClient) get(ctx context.Context, raw, referer string) ([]byte, erro
 	return c.do(ctx, raw, referer, true)
 }
 
-func (c *biliClient) buildRequest(ctx context.Context, raw, referer string) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+func originForReferer(referer string) string {
+	if strings.HasPrefix(referer, "https://www.bilibili.com") {
+		return "https://www.bilibili.com"
+	}
+	return "https://space.bilibili.com"
+}
+
+func (c *biliClient) buildRequestWithMethod(ctx context.Context, method, raw, referer string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, raw, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	req.Header.Set("Referer", referer)
+	req.Header.Set("User-Agent", chromeUserAgent)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	if cookie := c.cookieHeader(); cookie != "" {
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	req.Header.Set("Origin", originForReferer(referer))
+	req.Header.Set("Referer", referer)
+	req.Header.Set("Sec-Ch-Ua", chromeSecChUA)
+	req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
+	req.Header.Set("Sec-Ch-Ua-Platform", `"macOS"`)
+	req.Header.Set("Sec-Fetch-Site", "same-site")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	if c.HTTP != nil && c.HTTP.Jar != nil {
+		c.syncJarCookies()
+	} else if cookie := c.cookieHeader(); cookie != "" {
 		req.Header.Set("Cookie", cookie)
 	}
 	return req, nil
-}
-
-func (c *biliClient) cookieHeader() string {
-	var cookies []string
-	if c.Buvid != "" {
-		cookies = append(cookies, "buvid3="+c.Buvid, "b_nut="+strconv.FormatInt(c.now().Unix(), 10))
-	}
-	if c.Sessdata != "" {
-		cookies = append(cookies, "SESSDATA="+c.Sessdata)
-	}
-	return strings.Join(cookies, "; ")
 }
 
 func biliEndpoint(raw string) string {
 	switch {
 	case strings.Contains(raw, "/x/web-interface/nav"):
 		return "nav"
+	case strings.Contains(raw, "/x/frontend/finger/spi"):
+		return "finger_spi"
+	case strings.Contains(raw, "/Ticket/GenWebTicket"):
+		return "gen_web_ticket"
 	case strings.Contains(raw, "/feed/space"):
 		return "feed_space"
 	case strings.Contains(raw, "/opus/detail"):
@@ -264,9 +309,13 @@ func (c *biliClient) incRisk(endpoint, code string) {
 }
 
 func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool) ([]byte, error) {
+	return c.doMethod(ctx, http.MethodGet, raw, referer, checkCode)
+}
+
+func (c *biliClient) doMethod(ctx context.Context, method, raw, referer string, checkCode bool) ([]byte, error) {
 	endpoint := biliEndpoint(raw)
 	start := c.now()
-	req, err := c.buildRequest(ctx, raw, referer)
+	req, err := c.buildRequestWithMethod(ctx, method, raw, referer)
 	if err != nil {
 		return nil, err
 	}
@@ -387,6 +436,7 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 	}
 	if rawItems == 0 {
 		c.incRisk("feed_space", "empty_feed")
+		c.onRiskEvent(ctx, "empty_feed")
 		return nil, &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true, Kind: "empty_feed"}
 	}
 	posts, err := parseSpaceFeed(body)
@@ -395,6 +445,7 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 	}
 	if len(posts) == 0 {
 		c.incRisk("feed_space", "empty_feed")
+		c.onRiskEvent(ctx, "empty_feed")
 		return nil, &biliError{Code: -1, Text: "动态列表是空的：接口有条目但没有解析出动态", Retry: true, Kind: "empty_feed"}
 	}
 	return posts, nil
@@ -414,6 +465,7 @@ func (c *biliClient) Pin(ctx context.Context, commentType int, commentID string)
 	if commentType == 0 || commentID == "" {
 		return pinInfo{}, false, nil
 	}
+	c.ensureSession(ctx)
 	body, err := c.get(ctx, fmt.Sprintf("https://api.bilibili.com/x/v2/reply/main?type=%d&oid=%s&mode=3&ps=1", commentType, url.QueryEscape(commentID)), "https://www.bilibili.com/")
 	if err != nil {
 		return pinInfo{}, false, err

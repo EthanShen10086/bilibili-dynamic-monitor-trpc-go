@@ -114,8 +114,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/monitor-linux-amd64 ./cmd
 - 最近 8 条（含视频、转发、直播分享等列表直出动态）每 3 分钟查一次置顶评论。置顶从无到有，或换成另一条，才发「新置顶评论」，卡片附带所属动态摘要与评论发布时间。首次看到的现有置顶只记下来，不补发。
 - 最新 3 条即使摘要没变，也每 3 分钟回读一次详情，避免只改了后半段却漏掉。
 - B 站返回 **空列表**（code 0 且 items 为空）时仍视为失败，但**不再加倍退避**，保持 60 秒节奏重试；`status` 与 `events.log` 会记录连续空列表次数。
-- 明确风控（HTTP 412/429、业务 -412/-352 等）仍间隔加倍，最长 15 分钟，成功后回到 60 秒。
-- 可选：在 `.env` 里配置 `BILIBILI_SESSDATA` 作为登录 Cookie，默认仍匿名（仅 buvid3）。
+- 自动通过 `/x/frontend/finger/spi` 与 `GenWebTicket` 维护持久化浏览器会话（`buvid3`/`buvid4`/`b_nut`/`bili_ticket` + `cookiejar` + Chrome-on-macOS 一致请求头），轮询自带 ±12% 自然抖动与 300–600ms 请求间隔；`empty_feed` 软风控平滑退避（90s → 150s → 250s → 上限 300s），明确风控（HTTP 412/429、业务 -412/-352 等）指数退避最长 15 分钟，恢复后立即回到 ~60 秒。
+- 可选：在 `.env` 里配置 `BILIBILI_SESSDATA` 或 `BILIBILI_COOKIE` 作为自定义 Cookie（自动与会话指纹合并，不会被覆盖）；默认匿名自动引导会话。
 - 发送失败会留在本地队列里，下次轮询继续发，不会把同一条记成已经通知。
 - 凭证只在 `.env`，权限必须不宽于 `600`。仓库里没有 Webhook。
 - 同一数据目录同时只能有一个发送进程。日志按 2 MiB 轮转，保留 3 个备份。

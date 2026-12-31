@@ -221,8 +221,8 @@ func TestFaultInjectionBiliRiskControlAndEmptyFeed(t *testing.T) {
 	if rec.biliRisks["feed_space:empty_feed"] != 1 {
 		t.Fatalf("expected empty_feed risk=1, got %v", rec.biliRisks)
 	}
-	if wait != a.Config.Interval {
-		t.Fatalf("empty_feed should keep normal interval, got %v", wait)
+	if wait != 90*time.Second {
+		t.Fatalf("empty_feed should use adaptive 90s cooldown, got %v", wait)
 	}
 
 	// Poll 3: HTTP 412 -> records 412 risk and triggers exponential backoff
@@ -251,8 +251,8 @@ func TestFaultInjectionBiliRiskControlAndEmptyFeed(t *testing.T) {
 	if rec.biliRisks["feed_space:-352"] < 1 {
 		t.Fatalf("expected -352 risk >= 1, got %v", rec.biliRisks)
 	}
-	if rec.lastBackoff != 4*a.Config.Interval {
-		t.Fatalf("expected 4m backoff, got %v", rec.lastBackoff)
+	if rec.lastBackoff != 6*a.Config.Interval {
+		t.Fatalf("expected 6m backoff, got %v", rec.lastBackoff)
 	}
 
 	// Poll 5: recovery -> backoff resets to 0, zero false edit cards

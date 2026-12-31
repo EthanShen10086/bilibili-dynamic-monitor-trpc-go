@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,7 @@ type app struct {
 	Transcript transcriptSubmitter
 	Metrics    Metrics
 	Now        func() time.Time
+	RandFloat  func() float64
 	Delay      time.Duration
 
 	mu    sync.Mutex
@@ -85,13 +87,37 @@ func prepare(root string) (*app, error) {
 		logClose(st.Close())
 		return nil, err
 	}
+	buvid4, err := st.Meta("buvid4")
+	if err != nil {
+		logClose(st.Close())
+		return nil, err
+	}
+	bc := newBiliClient(buvid, cfg.SessData)
+	bc.Buvid4 = buvid4
+	bc.UserCookie = cfg.Cookie
+	bc.syncJarCookies()
+	bc.OnSessionPersist = func(b3, b4 string) {
+		if b3 != "" {
+			if setErr := st.SetMeta("buvid3", b3); setErr != nil {
+				Event(cfg.Root, "session_persist_failed", map[string]any{"field": "buvid3"})
+			}
+		}
+		if b4 != "" {
+			if setErr := st.SetMeta("buvid4", b4); setErr != nil {
+				Event(cfg.Root, "session_persist_failed", map[string]any{"field": "buvid4"})
+			}
+		}
+	}
+	bc.OnSessionEvent = func(event string, details map[string]any) {
+		Event(cfg.Root, event, details)
+	}
 	a := &app{
 		Config: cfg,
 		Store:  st,
-		Source: newBiliClient(buvid, cfg.SessData),
+		Source: bc,
 		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret, Cache: st},
 		Now:    time.Now,
-		Delay:  200 * time.Millisecond,
+		Delay:  450 * time.Millisecond,
 	}
 	if cfg.TranscriptEnabled {
 		a.Transcript = newTRPCTranscriptClient(cfg)
@@ -149,11 +175,19 @@ func (a *app) initState(cfg Config, st *store, tracked int) {
 	a.persistLocked()
 }
 
+func (a *app) randUnit() float64 {
+	if a.RandFloat != nil {
+		return a.RandFloat()
+	}
+	return rand.Float64()
+}
+
 func (a *app) Loop(ctx context.Context) error {
-	wait := time.Duration(0)
+	baseWait := time.Duration(0)
+	sleepWait := time.Duration(0)
 	for {
-		if wait > 0 {
-			timer := time.NewTimer(wait)
+		if sleepWait > 0 {
+			timer := time.NewTimer(sleepWait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -162,8 +196,9 @@ func (a *app) Loop(ctx context.Context) error {
 			}
 		}
 		err := a.Poll(ctx)
-		wait = a.nextWait(err, wait)
-		a.note(err, wait)
+		baseWait = a.nextWait(err, baseWait)
+		sleepWait = jitterDuration(baseWait, pollJitterFraction, a.randUnit())
+		a.note(err, sleepWait)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -553,7 +588,7 @@ func (a *app) pause(ctx context.Context) error {
 	if a.Delay <= 0 {
 		return nil
 	}
-	timer := time.NewTimer(a.Delay)
+	timer := time.NewTimer(jitterDuration(a.Delay, pauseJitterFraction, a.randUnit()))
 	select {
 	case <-ctx.Done():
 		timer.Stop()
