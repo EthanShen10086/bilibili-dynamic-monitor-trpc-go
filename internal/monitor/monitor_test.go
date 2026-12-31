@@ -143,7 +143,7 @@ func TestEditCardMatchesObservedPost(t *testing.T) {
 	if !strings.Contains(got.Body, "<font color='red'>导致嫁不出去") {
 		t.Fatalf("missing deletion: %s", got.Body)
 	}
-	if !strings.Contains(got.Footer, "2026-12-10 12:17") || got.Button != "查看动态" || len(got.Images) != 1 || !got.CompactImages {
+	if !strings.Contains(got.Footer, "2026-12-10 12:17") || got.Button != "查看动态" || len(got.ImageGroups) != 1 || len(got.ImageGroups[0].URLs) != 1 || !got.CompactImages {
 		t.Fatalf("time/button/images: %+v", got)
 	}
 }

@@ -30,6 +30,11 @@ type sender interface {
 	Send(ctx context.Context, c card) error
 }
 
+type imageCache interface {
+	GetImage(url string) (cardImage, bool)
+	PutImage(url string, im cardImage) error
+}
+
 type feishu struct {
 	Webhook   string
 	Secret    string
@@ -37,20 +42,45 @@ type feishu struct {
 	AppSecret string
 	API       string
 	HTTP      *http.Client
+	Cache     imageCache
 }
 
 func (f feishu) Send(ctx context.Context, c card) error {
 	if f.Webhook == "" {
 		return fmt.Errorf("还没有配置飞书 Webhook")
 	}
-	images, err := f.imageKeys(ctx, c.Images)
-	if err != nil {
-		return err
+	var images []cardImage
+	var groups []renderedImageGroup
+	if len(c.ImageGroups) > 0 {
+		for _, g := range c.ImageGroups {
+			var imgs []cardImage
+			var err error
+			if g.Optional {
+				imgs = f.imageKeysBestEffort(ctx, g.URLs)
+			} else {
+				imgs, err = f.imageKeys(ctx, g.URLs)
+				if err != nil {
+					return err
+				}
+				if len(g.URLs) > 0 && f.AppID != "" && f.AppSecret != "" && len(imgs) == 0 {
+					return fmt.Errorf("配图没有上传成功")
+				}
+			}
+			if len(imgs) > 0 {
+				groups = append(groups, renderedImageGroup{Label: g.Label, Images: imgs})
+			}
+		}
+	} else {
+		var err error
+		images, err = f.imageKeys(ctx, c.Images)
+		if err != nil {
+			return err
+		}
+		if len(c.Images) > 0 && f.AppID != "" && f.AppSecret != "" && len(images) == 0 {
+			return fmt.Errorf("配图没有上传成功")
+		}
 	}
-	if len(c.Images) > 0 && f.AppID != "" && f.AppSecret != "" && len(images) == 0 {
-		return fmt.Errorf("配图没有上传成功")
-	}
-	payload := cardPayload(c, images)
+	payload := cardPayload(c, images, groups...)
 	if f.Secret != "" {
 		stamp := strconv.FormatInt(time.Now().Unix(), 10)
 		payload["timestamp"] = stamp
@@ -104,7 +134,7 @@ var (
 	feishuImages     sync.Map
 )
 
-func cardPayload(c card, images []cardImage) map[string]any {
+func cardPayload(c card, images []cardImage, groups ...renderedImageGroup) map[string]any {
 	button := c.Button
 	if button == "" {
 		button = "查看动态"
@@ -116,7 +146,19 @@ func cardPayload(c card, images []cardImage) map[string]any {
 	elements := []any{
 		map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Body}},
 	}
-	elements = append(elements, imageElements(images, c.CompactImages)...)
+	if len(groups) > 0 {
+		for _, g := range groups {
+			if len(g.Images) == 0 {
+				continue
+			}
+			if strings.TrimSpace(g.Label) != "" {
+				elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": g.Label}})
+			}
+			elements = append(elements, imageElements(g.Images, c.CompactImages)...)
+		}
+	} else {
+		elements = append(elements, imageElements(images, c.CompactImages)...)
+	}
 	if strings.TrimSpace(c.Footer) != "" {
 		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Footer}})
 	}
@@ -263,6 +305,15 @@ func imageElements(images []cardImage, compact bool) []any {
 }
 
 func (f feishu) imageKeys(ctx context.Context, urls []string) ([]cardImage, error) {
+	return f.resolveImages(ctx, urls, false)
+}
+
+func (f feishu) imageKeysBestEffort(ctx context.Context, urls []string) []cardImage {
+	images, _ := f.resolveImages(ctx, urls, true)
+	return images
+}
+
+func (f feishu) resolveImages(ctx context.Context, urls []string, bestEffort bool) ([]cardImage, error) {
 	urls = uniqueImages(urls)
 	if len(urls) == 0 {
 		return nil, nil
@@ -274,28 +325,51 @@ func (f feishu) imageKeys(ctx context.Context, urls []string) ([]cardImage, erro
 	if len(urls) > 9 {
 		urls = urls[:9]
 	}
-	token, err := f.tenantToken(ctx)
-	if err != nil {
-		return nil, err
-	}
+	var token string
 	images := make([]cardImage, 0, len(urls))
 	for _, raw := range urls {
 		if cached, ok := feishuImages.Load(raw); ok {
 			im, typed := cached.(cardImage)
 			if !typed {
+				if bestEffort {
+					continue
+				}
 				return nil, fmt.Errorf("配图缓存损坏")
 			}
 			images = append(images, im)
 			continue
 		}
+		if f.Cache != nil {
+			if im, ok := f.Cache.GetImage(raw); ok {
+				feishuImages.Store(raw, im)
+				images = append(images, im)
+				continue
+			}
+		}
+		if token == "" {
+			var err error
+			token, err = f.tenantToken(ctx)
+			if err != nil {
+				if bestEffort {
+					return images, nil
+				}
+				return nil, err
+			}
+		}
 		im, err := f.uploadImage(ctx, token, raw)
 		if err != nil {
+			if bestEffort {
+				continue
+			}
 			return nil, err
 		}
 		feishuImages.Store(raw, im)
+		if f.Cache != nil {
+			_ = f.Cache.PutImage(raw, im)
+		}
 		images = append(images, im)
 	}
-	if len(images) != len(urls) {
+	if !bestEffort && len(images) != len(urls) {
 		return nil, fmt.Errorf("配图没有全部上传")
 	}
 	return images, nil
