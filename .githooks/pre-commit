@@ -100,6 +100,19 @@ if [ -f go.mod ]; then
   fi
 fi
 
+gitleaks_bin=""
+if [ -x ".cache/tools/gitleaks" ]; then
+  gitleaks_bin=".cache/tools/gitleaks"
+elif command -v gitleaks >/dev/null 2>&1; then
+  gitleaks_bin=$(command -v gitleaks)
+fi
+if [ -n "$gitleaks_bin" ]; then
+  if ! "$gitleaks_bin" protect --staged --no-banner --config .gitleaks.toml >/dev/null 2>&1; then
+    echo "[pre-commit] gitleaks 检测到疑似敏感信息" >&2
+    status=1
+  fi
+fi
+
 if [ $status -ne 0 ]; then
   echo "[pre-commit] 检查未通过，提交已阻止（确需跳过时用 git commit --no-verify，并自行确认风险）" >&2
 fi

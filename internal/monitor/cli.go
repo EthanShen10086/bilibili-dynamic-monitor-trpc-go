@@ -126,52 +126,13 @@ func catchup(ctx context.Context, root string, limit int, force bool) error {
 	}
 	sent := 0
 	for i := 0; i < limit; i++ {
-		current, err := app.Source.Detail(ctx, items[i].ID)
+		queued, err := catchupItem(ctx, app, items[i], force)
 		if err != nil {
 			return err
 		}
-		if items[i].Jump != "" {
-			current.Jump = items[i].Jump
+		if queued {
+			sent++
 		}
-		if items[i].Video {
-			current.Video = true
-			if current.Duration == 0 {
-				current.Duration = items[i].Duration
-			}
-			if current.Bvid == "" {
-				current.Bvid = items[i].Bvid
-			}
-		}
-		current.Images = mergeImages(current.Images, items[i].Images)
-		known, ok, err := app.Store.Get(current.ID)
-		if err != nil {
-			return err
-		}
-		hash := fingerprint(current)
-		if ok && !force && known.NotifiedHash == hash {
-			continue
-		}
-		previous := post{}
-		fresh := true
-		if ok && known.Text != "" && known.Text != current.Text {
-			fresh = false
-			previous = known.post
-		}
-		saved := row{post: current, Hash: hash, NotifiedHash: "", DetailAt: app.now()}
-		if ok {
-			saved.NotifiedHash = known.NotifiedHash
-		}
-		if err := app.Store.Save(saved); err != nil {
-			return err
-		}
-		kind := "new"
-		if !fresh {
-			kind = "edit"
-		}
-		if err := app.enqueue(kind, current, previous); err != nil {
-			return err
-		}
-		sent++
 	}
 	if sent == 0 {
 		fmt.Println("这几条已经发过，没有新的要补。加上 --force 会再发一次。")
@@ -182,6 +143,52 @@ func catchup(ctx context.Context, root string, limit int, force bool) error {
 	}
 	fmt.Printf("已补发 %d 条。\n", sent)
 	return nil
+}
+
+func catchupItem(ctx context.Context, app *app, item post, force bool) (bool, error) {
+	current, err := app.Source.Detail(ctx, item.ID)
+	if err != nil {
+		return false, err
+	}
+	mergeCatchupListFields(&current, item)
+	known, ok, err := app.Store.Get(current.ID)
+	if err != nil {
+		return false, err
+	}
+	hash := fingerprint(current)
+	if ok && !force && known.NotifiedHash == hash {
+		return false, nil
+	}
+	previous := post{}
+	kind := "new"
+	if ok && known.Text != "" && known.Text != current.Text {
+		kind = "edit"
+		previous = known.post
+	}
+	saved := row{post: current, Hash: hash, DetailAt: app.now()}
+	if ok {
+		saved.NotifiedHash = known.NotifiedHash
+	}
+	if err := app.Store.Save(saved); err != nil {
+		return false, err
+	}
+	return true, app.enqueue(kind, current, previous)
+}
+
+func mergeCatchupListFields(current *post, item post) {
+	if item.Jump != "" {
+		current.Jump = item.Jump
+	}
+	if item.Video {
+		current.Video = true
+		if current.Duration == 0 {
+			current.Duration = item.Duration
+		}
+		if current.Bvid == "" {
+			current.Bvid = item.Bvid
+		}
+	}
+	current.Images = mergeImages(current.Images, item.Images)
 }
 
 func ReadStatusText(root string) (string, error) {

@@ -9,10 +9,12 @@ import (
 	"syscall"
 
 	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/monitor"
+	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/observability"
 	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/trpchost"
 )
 
 func main() {
+	observability.ApplyDefaultMemoryLimit()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	root := "."
 	args := os.Args[1:]

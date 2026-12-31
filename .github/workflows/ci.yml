@@ -26,8 +26,10 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
-      - name: go vet
-        run: CGO_ENABLED=0 go vet ./...
+      - name: go vet (linux + darwin)
+        run: |
+          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
       - run: make tools
       - run: make verify
       - run: python3 scripts/quality.py secrets-history

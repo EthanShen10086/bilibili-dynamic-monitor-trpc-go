@@ -45,11 +45,23 @@ type app struct {
 	Source     source
 	Send       sender
 	Transcript transcriptSubmitter
+	Metrics    Metrics
 	Now        func() time.Time
 	Delay      time.Duration
 
 	mu    sync.Mutex
 	state Status
+}
+
+func (a *app) setMetrics(m Metrics) {
+	a.Metrics = m
+	if bc, ok := a.Source.(*biliClient); ok {
+		bc.Metrics = m
+	}
+	if f, ok := a.Send.(feishu); ok {
+		f.Metrics = m
+		a.Send = f
+	}
 }
 
 func (a *app) now() time.Time {
@@ -211,6 +223,12 @@ func (a *app) fetchList(ctx context.Context) ([]post, error) {
 }
 
 func (a *app) Poll(ctx context.Context) error {
+	start := a.now()
+	defer func() {
+		if a.Metrics != nil {
+			a.Metrics.ObservePollDuration(a.now().Sub(start))
+		}
+	}()
 	if err := a.keepOldOnce(); err != nil {
 		return err
 	}
@@ -666,6 +684,13 @@ func (a *app) flush(ctx context.Context) error {
 			return err
 		}
 		Event(a.Config.Root, "send_ok", map[string]any{"opus_id": j.Current.ID, "kind": j.Kind})
+		if a.Metrics != nil && j.Current.PubTS > 0 {
+			lag := a.now().Sub(time.Unix(j.Current.PubTS, 0))
+			if lag < 0 {
+				lag = 0
+			}
+			a.Metrics.ObservePublishToPush(normalizePostKind(j.Current), j.Kind, lag)
+		}
 		if err := a.Store.Ack(j.Current.ID, j.Kind, fingerprint(j.Current), j.Current.PinRPID); err != nil {
 			return err
 		}
@@ -708,6 +733,13 @@ func (a *app) note(err error, wait time.Duration) {
 		a.state.LastError = safeLogString(err.Error())
 	} else {
 		a.state.LastError = ""
+	}
+	if a.Metrics != nil {
+		if err != nil && wait > a.Config.Interval {
+			a.Metrics.SetBiliRiskBackoff(wait)
+		} else {
+			a.Metrics.SetBiliRiskBackoff(0)
+		}
 	}
 	a.persistLocked()
 }
@@ -756,6 +788,9 @@ func (r *Runner) Close() error { return r.Store.Close() }
 func (r *Runner) Loop(ctx context.Context) error { return r.app.Loop(ctx) }
 
 func (r *Runner) Snapshot() Status { return r.snapshot() }
+
+// SetMetrics attaches a Metrics recorder to the runner and its HTTP clients.
+func (r *Runner) SetMetrics(m Metrics) { r.setMetrics(m) }
 
 // ReplaceStatus overwrites the in-memory snapshot. Tests use it to drive HTTP probes.
 func (r *Runner) ReplaceStatus(s Status) {

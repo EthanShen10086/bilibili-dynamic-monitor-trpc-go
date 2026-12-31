@@ -43,6 +43,24 @@ type feishu struct {
 	API       string
 	HTTP      *http.Client
 	Cache     imageCache
+	Metrics   Metrics
+}
+
+func (f feishu) observe(op string, start time.Time, err error) {
+	if f.Metrics == nil {
+		return
+	}
+	outcome := "ok"
+	if err != nil {
+		outcome = "error"
+	}
+	f.Metrics.ObserveFeishu(op, outcome, time.Since(start))
+}
+
+func (f feishu) incCache(result string) {
+	if f.Metrics != nil {
+		f.Metrics.IncImageCache(result)
+	}
 }
 
 func (f feishu) Send(ctx context.Context, c card) error {
@@ -104,7 +122,9 @@ func (f feishu) resolveImageGroup(ctx context.Context, g imageGroup) ([]cardImag
 	return imgs, nil
 }
 
-func (f feishu) postWebhook(ctx context.Context, payload map[string]any) error {
+func (f feishu) postWebhook(ctx context.Context, payload map[string]any) (retErr error) {
+	start := time.Now()
+	defer func() { f.observe("webhook", start, retErr) }()
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -366,14 +386,17 @@ func (f feishu) lookupCachedImage(raw string) (cardImage, bool, error) {
 		if !typed {
 			return cardImage{}, false, fmt.Errorf("配图缓存损坏")
 		}
+		f.incCache("mem_hit")
 		return im, true, nil
 	}
 	if f.Cache != nil {
 		if im, ok := f.Cache.GetImage(raw); ok {
 			feishuImages.Store(raw, im)
+			f.incCache("db_hit")
 			return im, true, nil
 		}
 	}
+	f.incCache("miss")
 	return cardImage{}, false, nil
 }
 
@@ -428,12 +451,14 @@ func (f feishu) resolveImages(ctx context.Context, urls []string, bestEffort boo
 	return images, nil
 }
 
-func (f feishu) tenantToken(ctx context.Context) (string, error) {
+func (f feishu) tenantToken(ctx context.Context) (token string, retErr error) {
 	feishuTokenMu.Lock()
 	defer feishuTokenMu.Unlock()
 	if feishuToken != "" && feishuTokenApp == f.AppID && time.Now().Before(feishuTokenUntil) {
 		return feishuToken, nil
 	}
+	start := time.Now()
+	defer func() { f.observe("tenant_token", start, retErr) }()
 	body, err := json.Marshal(map[string]string{"app_id": f.AppID, "app_secret": f.AppSecret})
 	if err != nil {
 		return "", err
@@ -471,54 +496,75 @@ func (f feishu) tenantToken(ctx context.Context) (string, error) {
 }
 
 func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (cardImage, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	img, contentType, err := f.downloadImage(ctx, rawURL)
 	if err != nil {
 		return cardImage{}, err
+	}
+	key, err := f.postImage(ctx, token, img, contentType)
+	if err != nil {
+		return cardImage{}, err
+	}
+	width, height := imageSize(img)
+	return cardImage{Key: key, Width: width, Height: height}, nil
+}
+
+func (f feishu) downloadImage(ctx context.Context, rawURL string) (img []byte, contentType string, retErr error) {
+	start := time.Now()
+	defer func() { f.observe("image_download", start, retErr) }()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", err
 	}
 	req.Header.Set("Referer", "https://www.bilibili.com/")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Accept", "image/jpeg,image/png,image/webp,image/*;q=0.8")
 	resp, err := f.client().Do(req)
 	if err != nil {
-		return cardImage{}, fmt.Errorf("配图下载失败")
+		return nil, "", fmt.Errorf("配图下载失败")
 	}
 	defer closeBody(resp.Body)
-	img, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20+1))
+	img, err = io.ReadAll(io.LimitReader(resp.Body, 10<<20+1))
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(img) == 0 {
-		return cardImage{}, fmt.Errorf("配图下载失败")
+		return nil, "", fmt.Errorf("配图下载失败")
 	}
 	if len(img) > 10<<20 {
-		return cardImage{}, fmt.Errorf("配图超过飞书 10MB 限制")
+		return nil, "", fmt.Errorf("配图超过飞书 10MB 限制")
 	}
+	return img, resp.Header.Get("Content-Type"), nil
+}
+
+func (f feishu) postImage(ctx context.Context, token string, img []byte, contentType string) (key string, retErr error) {
+	start := time.Now()
+	defer func() { f.observe("image_upload", start, retErr) }()
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	part, err := w.CreateFormFile("image", imageFilename(img, resp.Header.Get("Content-Type")))
+	part, err := w.CreateFormFile("image", imageFilename(img, contentType))
 	if err != nil {
-		return cardImage{}, err
+		return "", err
 	}
 	if _, err := part.Write(img); err != nil {
-		return cardImage{}, err
+		return "", err
 	}
 	if err := w.WriteField("image_type", "message"); err != nil {
-		return cardImage{}, err
+		return "", err
 	}
 	if err := w.Close(); err != nil {
-		return cardImage{}, err
+		return "", err
 	}
 	up, err := http.NewRequestWithContext(ctx, http.MethodPost, f.apiBase()+"/open-apis/im/v1/images", &buf)
 	if err != nil {
-		return cardImage{}, err
+		return "", err
 	}
 	up.Header.Set("Authorization", "Bearer "+token)
 	up.Header.Set("Content-Type", w.FormDataContentType())
 	got, err := f.client().Do(up)
 	if err != nil {
-		return cardImage{}, fmt.Errorf("配图上传失败")
+		return "", fmt.Errorf("配图上传失败")
 	}
 	defer closeBody(got.Body)
 	raw, err := io.ReadAll(io.LimitReader(got.Body, 1<<20))
 	if err != nil {
-		return cardImage{}, fmt.Errorf("配图上传失败")
+		return "", fmt.Errorf("配图上传失败")
 	}
 	var out struct {
 		Code int `json:"code"`
@@ -527,10 +573,9 @@ func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (cardImag
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &out) != nil || out.Code != 0 || out.Data.ImageKey == "" {
-		return cardImage{}, fmt.Errorf("配图上传失败")
+		return "", fmt.Errorf("配图上传失败")
 	}
-	width, height := imageSize(img)
-	return cardImage{Key: out.Data.ImageKey, Width: width, Height: height}, nil
+	return out.Data.ImageKey, nil
 }
 
 // imageSize 读取图片像素尺寸，不产生额外网络请求（复用上传前已下载的字节）。

@@ -98,6 +98,7 @@ type biliClient struct {
 	Buvid    string
 	Sessdata string
 	Now      func() time.Time
+	Metrics  Metrics
 	mu       sync.Mutex
 	mixin    string
 	expiry   time.Time
@@ -220,7 +221,51 @@ func (c *biliClient) cookieHeader() string {
 	return strings.Join(cookies, "; ")
 }
 
+func biliEndpoint(raw string) string {
+	switch {
+	case strings.Contains(raw, "/x/web-interface/nav"):
+		return "nav"
+	case strings.Contains(raw, "/feed/space"):
+		return "feed_space"
+	case strings.Contains(raw, "/opus/detail"):
+		return "opus_detail"
+	case strings.Contains(raw, "/x/v2/reply/main"):
+		return "reply_main"
+	default:
+		return "other"
+	}
+}
+
+func isBiliRiskHTTPStatus(statusCode int) bool {
+	return statusCode == http.StatusPreconditionFailed ||
+		statusCode == http.StatusTooManyRequests ||
+		statusCode == http.StatusForbidden
+}
+
+func isBiliRiskAPICode(code int) bool {
+	switch code {
+	case -352, -401, -412, -509, -799:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *biliClient) observeAPI(endpoint, outcome string, start time.Time) {
+	if c.Metrics != nil {
+		c.Metrics.ObserveBiliAPI(endpoint, outcome, c.now().Sub(start))
+	}
+}
+
+func (c *biliClient) incRisk(endpoint, code string) {
+	if c.Metrics != nil {
+		c.Metrics.IncBiliRiskEvent(endpoint, code)
+	}
+}
+
 func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool) ([]byte, error) {
+	endpoint := biliEndpoint(raw)
+	start := c.now()
 	req, err := c.buildRequest(ctx, raw, referer)
 	if err != nil {
 		return nil, err
@@ -231,28 +276,61 @@ func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		c.observeAPI(endpoint, "network_error", start)
 		return nil, &biliError{Code: -1, Text: err.Error(), Retry: true}
 	}
 	defer closeBody(resp.Body)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
+		c.observeAPI(endpoint, "network_error", start)
 		return nil, &biliError{Code: -1, Text: err.Error(), Retry: true}
 	}
-	if err := checkBiliHTTPStatus(resp.StatusCode); err != nil {
+	if err := c.checkHTTP(endpoint, resp.StatusCode, start); err != nil {
 		return nil, err
 	}
 	if !checkCode {
+		c.observeAPI(endpoint, "ok", start)
 		return body, nil
 	}
-	if err := checkBiliAPICode(body); err != nil {
+	if err := c.checkAPI(endpoint, body, start); err != nil {
 		return nil, err
 	}
+	c.observeAPI(endpoint, "ok", start)
 	return body, nil
 }
 
+func (c *biliClient) checkHTTP(endpoint string, statusCode int, start time.Time) error {
+	err := checkBiliHTTPStatus(statusCode)
+	if err == nil {
+		return nil
+	}
+	if isBiliRiskHTTPStatus(statusCode) {
+		c.incRisk(endpoint, strconv.Itoa(statusCode))
+		c.observeAPI(endpoint, "risk", start)
+		return err
+	}
+	c.observeAPI(endpoint, "http_error", start)
+	return err
+}
+
+func (c *biliClient) checkAPI(endpoint string, body []byte, start time.Time) error {
+	err := checkBiliAPICode(body)
+	if err == nil {
+		return nil
+	}
+	var be *biliError
+	if errors.As(err, &be) && isBiliRiskAPICode(be.Code) {
+		c.incRisk(endpoint, strconv.Itoa(be.Code))
+		c.observeAPI(endpoint, "risk", start)
+		return err
+	}
+	c.observeAPI(endpoint, "api_error", start)
+	return err
+}
+
 func checkBiliHTTPStatus(statusCode int) error {
-	if statusCode == http.StatusPreconditionFailed || statusCode == http.StatusTooManyRequests {
-		return &biliError{Code: -412, Text: "B 站暂时拒绝了请求", Retry: true, Kind: "rate_limit"}
+	if isBiliRiskHTTPStatus(statusCode) {
+		return &biliError{Code: -statusCode, Text: "B 站暂时拒绝了请求", Retry: true, Kind: "rate_limit"}
 	}
 	if statusCode < 200 || statusCode >= 300 {
 		return &biliError{Code: statusCode, Text: fmt.Sprintf("B 站 HTTP %d", statusCode), Retry: statusCode >= 500}
@@ -271,7 +349,7 @@ func checkBiliAPICode(body []byte) error {
 	if code.Code == 0 {
 		return nil
 	}
-	rateLimited := code.Code == -412 || code.Code == -352 || code.Code == -509 || code.Code == -799
+	rateLimited := isBiliRiskAPICode(code.Code)
 	kind := ""
 	if rateLimited {
 		kind = "rate_limit"
@@ -308,6 +386,7 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 		return nil, err
 	}
 	if rawItems == 0 {
+		c.incRisk("feed_space", "empty_feed")
 		return nil, &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true, Kind: "empty_feed"}
 	}
 	posts, err := parseSpaceFeed(body)
@@ -315,6 +394,7 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 		return nil, err
 	}
 	if len(posts) == 0 {
+		c.incRisk("feed_space", "empty_feed")
 		return nil, &biliError{Code: -1, Text: "动态列表是空的：接口有条目但没有解析出动态", Retry: true, Kind: "empty_feed"}
 	}
 	return posts, nil

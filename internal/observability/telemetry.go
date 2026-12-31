@@ -3,7 +3,9 @@ package observability
 
 import (
 	"net/http"
+	"os"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +16,20 @@ import (
 	"github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go/internal/monitor"
 )
 
-// Telemetry holds process metrics for /metrics.
+const defaultSoftMemoryLimit int64 = 512 << 20 // 512 MiB
+
+var processStartTime = time.Now()
+
+// ApplyDefaultMemoryLimit sets a 512 MiB Go soft memory limit when GOMEMLIMIT is unset.
+func ApplyDefaultMemoryLimit() int64 {
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) != "" {
+		return debug.SetMemoryLimit(-1)
+	}
+	debug.SetMemoryLimit(defaultSoftMemoryLimit)
+	return defaultSoftMemoryLimit
+}
+
+// Telemetry holds process and business metrics for /metrics.
 type Telemetry struct {
 	Registry *prometheus.Registry
 	health   *prometheus.GaugeVec
@@ -22,18 +37,130 @@ type Telemetry struct {
 	tracked  prometheus.Gauge
 	lastPoll prometheus.Gauge
 	lastOK   prometheus.Gauge
-	mu       sync.Mutex
+
+	publishToPush *prometheus.HistogramVec
+	pollDuration  prometheus.Histogram
+	biliRequests  *prometheus.CounterVec
+	biliDuration  *prometheus.HistogramVec
+	biliRisk      *prometheus.CounterVec
+	biliBackoff   prometheus.Gauge
+	feishuReqs    *prometheus.CounterVec
+	feishuDur     *prometheus.HistogramVec
+	imageCache    *prometheus.CounterVec
+	startTime     prometheus.Gauge
+
+	mu sync.Mutex
 }
 
-// New registers Go, process and monitor gauges.
+var _ monitor.Metrics = (*Telemetry)(nil)
+
+// New registers Go, process, business, risk-control, and performance metrics.
 func New() *Telemetry {
 	t := &Telemetry{Registry: prometheus.NewRegistry()}
-	t.health = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "dynamic_monitor_health", Help: "Current process, readiness and business health."}, []string{"kind"})
-	t.pending = prometheus.NewGauge(prometheus.GaugeOpts{Name: "dynamic_monitor_pending_jobs", Help: "Cards waiting to be sent."})
-	t.tracked = prometheus.NewGauge(prometheus.GaugeOpts{Name: "dynamic_monitor_tracked_dynamics", Help: "Dynamics stored locally."})
-	t.lastPoll = prometheus.NewGauge(prometheus.GaugeOpts{Name: "dynamic_monitor_last_poll_timestamp_seconds", Help: "Last poll timestamp."})
-	t.lastOK = prometheus.NewGauge(prometheus.GaugeOpts{Name: "dynamic_monitor_last_list_ok_timestamp_seconds", Help: "Last successful list fetch timestamp."})
-	t.Registry.MustRegister(t.health, t.pending, t.tracked, t.lastPoll, t.lastOK, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	t.initStatusMetrics()
+	t.initBusinessMetrics()
+	t.initProcessMetrics()
+	t.preinitSeries()
+	return t
+}
+
+func (t *Telemetry) initStatusMetrics() {
+	t.health = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_health",
+		Help: "Current process, readiness and business health.",
+	}, []string{"kind"})
+	t.pending = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_pending_jobs",
+		Help: "Cards waiting to be sent.",
+	})
+	t.tracked = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_tracked_dynamics",
+		Help: "Dynamics stored locally.",
+	})
+	t.lastPoll = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_last_poll_timestamp_seconds",
+		Help: "Last poll timestamp.",
+	})
+	t.lastOK = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_last_list_ok_timestamp_seconds",
+		Help: "Last successful list fetch timestamp.",
+	})
+	t.Registry.MustRegister(
+		t.health,
+		t.pending,
+		t.tracked,
+		t.lastPoll,
+		t.lastOK,
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+	)
+}
+
+func (t *Telemetry) initBusinessMetrics() {
+	t.publishToPush = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dynamic_monitor_publish_to_push_seconds",
+		Help:    "End-to-end latency from Bilibili publish timestamp to Feishu delivery.",
+		Buckets: []float64{1, 5, 10, 30, 60, 120, 300, 600, 1800, 3600},
+	}, []string{"kind", "event"})
+	t.pollDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "dynamic_monitor_poll_duration_seconds",
+		Help:    "Duration of a full Poll() cycle in seconds.",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60},
+	})
+	t.biliRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_bili_api_requests_total",
+		Help: "Total Bilibili API requests by endpoint and outcome.",
+	}, []string{"endpoint", "outcome"})
+	t.biliDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dynamic_monitor_bili_api_duration_seconds",
+		Help:    "Bilibili API request duration in seconds by endpoint.",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15},
+	}, []string{"endpoint"})
+	t.biliRisk = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_bili_risk_events_total",
+		Help: "Bilibili risk-control and rate-limit events by endpoint and code.",
+	}, []string{"endpoint", "code"})
+	t.biliBackoff = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_bili_risk_backoff_seconds",
+		Help: "Current Bilibili risk-control backoff wait duration in seconds.",
+	})
+	t.feishuReqs = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_feishu_requests_total",
+		Help: "Total Feishu API/webhook requests by operation and outcome.",
+	}, []string{"op", "outcome"})
+	t.feishuDur = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dynamic_monitor_feishu_duration_seconds",
+		Help:    "Feishu API/webhook request duration in seconds by operation.",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20},
+	}, []string{"op"})
+	t.imageCache = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_image_cache_total",
+		Help: "Feishu image cache lookup results (mem_hit, db_hit, miss).",
+	}, []string{"result"})
+	t.Registry.MustRegister(
+		t.publishToPush,
+		t.pollDuration,
+		t.biliRequests,
+		t.biliDuration,
+		t.biliRisk,
+		t.biliBackoff,
+		t.feishuReqs,
+		t.feishuDur,
+		t.imageCache,
+	)
+}
+
+func (t *Telemetry) initProcessMetrics() {
+	rss := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_process_rss_bytes",
+		Help: "Resident set size (RSS) of the monitor process in bytes.",
+	}, processRSSBytes)
+	t.startTime = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_process_start_time_seconds",
+		Help: "Start time of the monitor process since unix epoch in seconds.",
+	})
+	t.startTime.Set(float64(processStartTime.Unix()))
+
 	revision := "unknown"
 	if b, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range b.Settings {
@@ -42,10 +169,104 @@ func New() *Telemetry {
 			}
 		}
 	}
-	info := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "dynamic_monitor_build_info", Help: "Build revision."}, []string{"revision"})
+	info := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_build_info",
+		Help: "Build revision.",
+	}, []string{"revision"})
 	info.WithLabelValues(revision).Set(1)
-	t.Registry.MustRegister(info)
-	return t
+	t.Registry.MustRegister(rss, t.startTime, info)
+}
+
+func (t *Telemetry) preinitSeries() {
+	t.publishToPush.WithLabelValues("opus", "new")
+	t.biliRequests.WithLabelValues("feed_space", "ok")
+	t.biliDuration.WithLabelValues("feed_space")
+	t.biliRisk.WithLabelValues("feed_space", "412")
+	t.biliRisk.WithLabelValues("feed_space", "-352")
+	t.biliRisk.WithLabelValues("feed_space", "empty_feed")
+	t.feishuReqs.WithLabelValues("webhook", "ok")
+	t.feishuDur.WithLabelValues("webhook")
+	for _, r := range []string{"mem_hit", "db_hit", "miss"} {
+		t.imageCache.WithLabelValues(r)
+	}
+}
+
+// ObservePublishToPush records publish-to-Feishu delivery latency, clamping negative values to 0.
+func (t *Telemetry) ObservePublishToPush(kind, event string, d time.Duration) {
+	if t == nil {
+		return
+	}
+	sec := d.Seconds()
+	if sec < 0 {
+		sec = 0
+	}
+	t.publishToPush.WithLabelValues(kind, event).Observe(sec)
+}
+
+// ObservePollDuration records a full Poll() cycle duration.
+func (t *Telemetry) ObservePollDuration(d time.Duration) {
+	if t == nil {
+		return
+	}
+	sec := d.Seconds()
+	if sec < 0 {
+		sec = 0
+	}
+	t.pollDuration.Observe(sec)
+}
+
+// ObserveBiliAPI records a Bilibili API call count and duration.
+func (t *Telemetry) ObserveBiliAPI(endpoint, outcome string, d time.Duration) {
+	if t == nil {
+		return
+	}
+	t.biliRequests.WithLabelValues(endpoint, outcome).Inc()
+	sec := d.Seconds()
+	if sec < 0 {
+		sec = 0
+	}
+	t.biliDuration.WithLabelValues(endpoint).Observe(sec)
+}
+
+// IncBiliRiskEvent records a Bilibili risk-control or rate-limit event.
+func (t *Telemetry) IncBiliRiskEvent(endpoint, code string) {
+	if t == nil {
+		return
+	}
+	t.biliRisk.WithLabelValues(endpoint, code).Inc()
+}
+
+// SetBiliRiskBackoff sets the current Bilibili risk-control backoff wait in seconds.
+func (t *Telemetry) SetBiliRiskBackoff(d time.Duration) {
+	if t == nil {
+		return
+	}
+	sec := d.Seconds()
+	if sec < 0 {
+		sec = 0
+	}
+	t.biliBackoff.Set(sec)
+}
+
+// ObserveFeishu records a Feishu request count and duration.
+func (t *Telemetry) ObserveFeishu(op, outcome string, d time.Duration) {
+	if t == nil {
+		return
+	}
+	t.feishuReqs.WithLabelValues(op, outcome).Inc()
+	sec := d.Seconds()
+	if sec < 0 {
+		sec = 0
+	}
+	t.feishuDur.WithLabelValues(op).Observe(sec)
+}
+
+// IncImageCache records an image cache lookup outcome (mem_hit, db_hit, miss).
+func (t *Telemetry) IncImageCache(result string) {
+	if t == nil {
+		return
+	}
+	t.imageCache.WithLabelValues(result).Inc()
 }
 
 // Report updates gauges from a status snapshot. Secret-bearing fields are ignored.

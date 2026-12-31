@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+### 新增（可观测性、风控/OOM 监控、日志轮转与硬性质量门禁）
+- **业务黄金指标、B 站风控与 OOM/性能观测（`:19039/metrics`）**：
+  - 新增 Prometheus 指标：`dynamic_monitor_publish_to_push_seconds`（端到端发布到推送延迟直方图，自动钳位负值）、`dynamic_monitor_poll_duration_seconds`（轮询耗时）、`dynamic_monitor_bili_api_requests_total` / `dynamic_monitor_bili_api_duration_seconds`、`dynamic_monitor_bili_risk_events_total`（显式追踪 HTTP `412`/`403`/`429`、B 站风控码 `-352`/`-401`/`-412`/`-509`/`-799` 及软风控 `empty_feed`）、`dynamic_monitor_bili_risk_backoff_seconds`（当前风控退避冷却时长）、`dynamic_monitor_feishu_requests_total` / `dynamic_monitor_feishu_duration_seconds`、`dynamic_monitor_image_cache_total`（`mem_hit`/`db_hit`/`miss`）、`dynamic_monitor_process_rss_bytes` 与 `dynamic_monitor_process_start_time_seconds`（跨平台支持 macOS RSS 与重启/疑 OOM 检测）。
+  - 启动时若未设置 `GOMEMLIMIT`，默认启用 `512 MiB` Go 软内存上限（`debug.SetMemoryLimit`），主动防止本机 OOM。
+- **自动日志轮转（`internal/monitor/logrotate.go`）**：
+  - 实现纯 Go 线程安全的 `RotatingWriter`，统一治理 `var/events.log`、`var/monitor.log` 与 `var/monitor.err.log`：单文件超过 10 MB 自动 copy-truncate 轮转、最多保留 5 份备份、自动清理超过 14 天的历史备份，并补齐并发与过期清理单测。
+- **故障注入与长稳回归测试（`internal/monitor/fault_injection_test.go`）**：
+  - 覆盖 B 站 `empty_feed` / HTTP `412` / `-352` 风控退避与无误报恢复、飞书 Webhook 超时与 HTTP 500 重试零漏推/零重复、以及模拟崩溃重启重开 SQLite 后 outbox 精确排空一次。
+- **硬性代码质量门禁（本地 Hooks + CI）**：
+  - `.golangci.yml` 启用 `gocyclo`（硬上限 `<= 20`），同步拆分 `summarizeAdditional`、`LoadConfig` 与 `catchup` 满足全包圈复杂度 `<= 20` 零告警。
+  - 更新 `.githooks/pre-commit`（新增 `gitleaks` 暂存扫描）与 `.githooks/pre-push`（新增 `golangci-lint run`）；`.github/workflows/ci.yml` 增加 `GOOS=darwin GOARCH=arm64 go vet ./...` 跨平台检查。
+
 ### 新增与优化
 - **转发动态卡片结构化升级与「查看原动态」双按钮**：
   - 转发动态（`DYNAMIC_TYPE_FORWARD`）拆分为独立的结构化原动态模型（`origPost`，SQLite `dynamics` 表自动迁移 `orig` 列），主正文仅保留转发评语，不再把原动态全文和原配图整段重复塞进转发卡片。
