@@ -382,30 +382,31 @@ func TestCardPayloadEmbedsPreviewImages(t *testing.T) {
 	}
 	elements := payload["card"].(map[string]any)["elements"].([]any)
 	imgs := 0
-	albums := 0
+	grids := 0
 	for _, el := range elements {
 		m := el.(map[string]any)
-		if m["tag"] == "img" {
+		if m["tag"] == "img" || m["tag"] == "img_combination" {
 			imgs++
 		}
-		if m["tag"] == "img_combination" {
-			albums++
-			if m["combination_mode"] != "trisect" || m["corner_radius"] != "8px" {
-				t.Fatalf("album %+v", m)
+		if m["tag"] == "column_set" {
+			grids++
+			if m["horizontal_spacing"] != "default" || m["flex_mode"] != "none" {
+				t.Fatalf("grid %+v", m)
 			}
-			list := m["img_list"].([]any)
-			if len(list) != 3 {
-				t.Fatalf("album images %d", len(list))
+			cols := m["columns"].([]any)
+			if len(cols) != 3 {
+				t.Fatalf("grid columns %d", len(cols))
 			}
-			for i, item := range list {
-				if item.(map[string]any)["img_key"] != "img_v2_preview_"+strconv.Itoa(i+1) {
-					t.Fatalf("album order %+v", list)
+			for i, col := range cols {
+				img := col.(map[string]any)["elements"].([]any)[0].(map[string]any)
+				if img["img_key"] != "img_v2_preview_"+strconv.Itoa(i+1) || img["preview"] != true {
+					t.Fatalf("grid order %+v", img)
 				}
 			}
 		}
 	}
-	if imgs != 0 || albums != 1 {
-		t.Fatalf("img count %d album count %d payload %s", imgs, albums, text)
+	if imgs != 0 || grids != 1 {
+		t.Fatalf("img count %d grid count %d payload %s", imgs, grids, text)
 	}
 	action := elements[len(elements)-1].(map[string]any)
 	btn := action["actions"].([]any)[0].(map[string]any)
@@ -514,13 +515,20 @@ func TestFourCardPayloadsMatchOldBot(t *testing.T) {
 		footerAt := -1
 		for i, el := range elements {
 			m := el.(map[string]any)
-			if m["tag"] == "img_combination" {
-				// 第一条卡片有 3 张动态配图，应合成一个三列相册。
+			if m["tag"] == "column_set" {
+				// 第一条卡片有 3 张动态配图，应排成一行三列分栏网格，每张都可点击预览。
 				if imgAt < 0 {
 					imgAt = i
 				}
-				if template != "green" || m["combination_mode"] != "trisect" || len(m["img_list"].([]any)) != 3 {
-					t.Fatalf("three dynamic images should use trisect album %+v", m)
+				cols := m["columns"].([]any)
+				if template != "green" || m["horizontal_spacing"] != "default" || len(cols) != 3 {
+					t.Fatalf("three dynamic images should use three-column grid %+v", m)
+				}
+				for _, col := range cols {
+					img := col.(map[string]any)["elements"].([]any)[0].(map[string]any)
+					if img["tag"] != "img" || img["preview"] != true || img["scale_type"] != "crop_center" || img["size"] != "large" {
+						t.Fatalf("grid image %+v", img)
+					}
 				}
 			}
 			if m["tag"] == "img" {
