@@ -112,23 +112,7 @@ func cardPayload(c card, keys []string) map[string]any {
 	elements := []any{
 		map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Body}},
 	}
-	for _, key := range keys {
-		img := map[string]any{
-			"tag":     "img",
-			"img_key": key,
-			"alt":     map[string]string{"tag": "plain_text", "content": "配图"},
-			"preview": true,
-		}
-		if c.CompactImages {
-			// 动态配图：使用飞书卡片 JSON 1.0 官方字段 scale_type + size（large = 160x160 居中方图裁剪），
-			// 避免历史字段 mode=crop_center + compact_width=true 对竖屏长图不裁剪的问题；点击 preview 仍可看原图。
-			img["scale_type"] = "crop_center"
-			img["size"] = "large"
-		} else {
-			img["mode"] = "fit_horizontal"
-		}
-		elements = append(elements, img)
-	}
+	elements = append(elements, imageElements(keys, c.CompactImages)...)
 	if strings.TrimSpace(c.Footer) != "" {
 		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Footer}})
 	}
@@ -154,6 +138,64 @@ func cardPayload(c card, keys []string) map[string]any {
 			"elements": elements,
 		},
 	}
+}
+
+// imageElements 生成卡片配图元素。
+// 视频/直播封面（compact=false）逐张用 img + mode=fit_horizontal 铺满展示。
+// 动态配图只有 1 张时仍用 img + scale_type=crop_center + size=large（160x160 居中方图缩略图）。
+// 动态配图 2 张及以上时改用飞书卡片 JSON 1.0 多图混排 img_combination 相册网格：
+//   - 2 张、4 张：bisect（等分双列，每行两个等大正方形，最多 6 张）
+//   - 3 张、5~9 张：trisect（等分三列，每行三个等大正方形，最多 9 张）
+//
+// 超过某个模式上限的图片不会显示，所以上传上限 9 张以内一块就能放下；万一更多则按 9 张一块拆分。
+func imageElements(keys []string, compact bool) []any {
+	var out []any
+	if !compact || len(keys) <= 1 {
+		for _, key := range keys {
+			img := map[string]any{
+				"tag":     "img",
+				"img_key": key,
+				"alt":     map[string]string{"tag": "plain_text", "content": "配图"},
+				"preview": true,
+			}
+			if compact {
+				// 动态配图：使用飞书卡片 JSON 1.0 官方字段 scale_type + size（large = 160x160 居中方图裁剪），
+				// 避免历史字段 mode=crop_center + compact_width=true 对竖屏长图不裁剪的问题；点击 preview 仍可看原图。
+				img["scale_type"] = "crop_center"
+				img["size"] = "large"
+			} else {
+				img["mode"] = "fit_horizontal"
+			}
+			out = append(out, img)
+		}
+		return out
+	}
+	for len(keys) > 0 {
+		chunk := keys
+		if len(chunk) > 9 {
+			chunk = keys[:9]
+		}
+		keys = keys[len(chunk):]
+		if len(chunk) == 1 {
+			out = append(out, imageElements(chunk, true)...)
+			continue
+		}
+		mode := "trisect"
+		if len(chunk) == 2 || len(chunk) == 4 {
+			mode = "bisect"
+		}
+		list := make([]any, 0, len(chunk))
+		for _, key := range chunk {
+			list = append(list, map[string]any{"img_key": key})
+		}
+		out = append(out, map[string]any{
+			"tag":              "img_combination",
+			"combination_mode": mode,
+			"corner_radius":    "8px",
+			"img_list":         list,
+		})
+	}
+	return out
 }
 
 func (f feishu) imageKeys(ctx context.Context, urls []string) ([]string, error) {
