@@ -309,7 +309,10 @@ func (f feishu) imageKeys(ctx context.Context, urls []string) ([]cardImage, erro
 }
 
 func (f feishu) imageKeysBestEffort(ctx context.Context, urls []string) []cardImage {
-	images, _ := f.resolveImages(ctx, urls, true)
+	images, err := f.resolveImages(ctx, urls, true)
+	if err != nil {
+		return images
+	}
 	return images
 }
 
@@ -365,7 +368,7 @@ func (f feishu) resolveImages(ctx context.Context, urls []string, bestEffort boo
 		}
 		feishuImages.Store(raw, im)
 		if f.Cache != nil {
-			_ = f.Cache.PutImage(raw, im)
+			logClose(f.Cache.PutImage(raw, im))
 		}
 		images = append(images, im)
 	}
