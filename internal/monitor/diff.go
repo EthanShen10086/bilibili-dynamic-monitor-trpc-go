@@ -1,6 +1,9 @@
 package monitor
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 type kind int
 
@@ -54,18 +57,55 @@ func renderDiff(segs []segment) string {
 		text := escapeLark(seg.Text)
 		switch seg.Kind {
 		case kindDelete:
-			b.WriteString("<font color='red'>")
-			b.WriteString(text)
-			b.WriteString("</font>")
+			b.WriteString(wrapStyledLines(text, "<font color='red'>~~", "~~</font>"))
 		case kindInsert:
-			b.WriteString("<font color='green'>")
-			b.WriteString(text)
-			b.WriteString("</font>")
+			b.WriteString(wrapStyledLines(text, "<font color='green'>**", "**</font>"))
 		default:
 			b.WriteString(text)
 		}
 	}
 	return b.String()
+}
+
+// wrapStyledLines 按行包裹飞书 lark_md 样式标签，避免 ** 或 ~~ 跨换行或包裹首尾空白导致渲染出原始符号。
+func wrapStyledLines(text, openTag, closeTag string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		core := strings.TrimSpace(line)
+		if core == "" {
+			continue
+		}
+		lead := leadingSpace(line)
+		trail := trailingSpace(line)
+		lines[i] = lead + openTag + core + closeTag + trail
+	}
+	return strings.Join(lines, "\n")
+}
+
+func leadingSpace(s string) string {
+	i := 0
+	for i < len(s) {
+		r := rune(s[i])
+		if r < 128 && unicode.IsSpace(r) {
+			i++
+			continue
+		}
+		break
+	}
+	return s[:i]
+}
+
+func trailingSpace(s string) string {
+	end := len(s)
+	for end > 0 {
+		r := rune(s[end-1])
+		if r < 128 && unicode.IsSpace(r) {
+			end--
+			continue
+		}
+		break
+	}
+	return s[end:]
 }
 
 func escapeLark(s string) string {

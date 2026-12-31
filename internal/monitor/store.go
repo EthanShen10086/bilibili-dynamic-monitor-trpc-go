@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var relativePubLabel = regexp.MustCompile(`^(刚刚|昨天|前天|\d+\s*(秒|分钟|小时|天)前)$`)
+var relativePubLabel = regexp.MustCompile(`^(刚刚|昨天|前天|d+s*(秒|分钟|小时|天)前)$`)
 
 type row struct {
 	post
@@ -31,6 +32,14 @@ type row struct {
 type store struct {
 	db *sql.DB
 }
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+const dynamicsRowColumns = "opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked, delivered, video, duration, jump, bvid, charging, charging_hint, kind, additional, orig"
+
+const dynamicsPostColumns = "d.opus_id, d.pub_ts, d.pub_label, d.author, d.summary, d.text, d.images, d.comment_type, d.comment_id, d.video, d.duration, d.jump, d.bvid, d.charging, d.charging_hint, d.kind, d.additional, d.orig"
 
 func openStore(path string) (*store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -105,6 +114,7 @@ CREATE TABLE IF NOT EXISTS image_cache (
 		{"charging_hint", "TEXT NOT NULL DEFAULT ''"},
 		{"kind", "TEXT NOT NULL DEFAULT ''"},
 		{"additional", "TEXT NOT NULL DEFAULT ''"},
+		{"orig", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn("dynamics", col.name, col.def); err != nil {
 			return err
@@ -287,27 +297,67 @@ func listSummaryUnchanged(ok bool, known row, item post) bool {
 	return ok && known.NotifiedHash != "" && item.Summary != "" && item.Summary == known.Summary
 }
 
-func (s *store) Get(id string) (row, bool, error) {
+func scanRow(sc rowScanner) (row, error) {
 	var r row
 	var images string
 	var detailAt, pinChecked int64
 	var delivered, video, charging int
-	err := s.db.QueryRow(`SELECT opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked, delivered, video, duration, jump, bvid, charging, charging_hint, kind, additional FROM dynamics WHERE opus_id = ?`, id).
-		Scan(&r.ID, &r.PubTS, &r.PubLabel, &r.Author, &r.Summary, &r.Text, &images, &r.Hash, &r.NotifiedHash, &detailAt, &r.CommentType, &r.CommentID, &r.PinRPID, &r.PinUser, &r.PinText, &r.PinLikes, &r.PinReplies, &r.PinAt, &r.PinNotified, &pinChecked, &delivered, &video, &r.Duration, &r.Jump, &r.Bvid, &charging, &r.ChargingHint, &r.Kind, &r.Additional)
-	if err == sql.ErrNoRows {
-		return row{}, false, nil
-	}
+	err := sc.Scan(
+		&r.ID, &r.PubTS, &r.PubLabel, &r.Author, &r.Summary, &r.Text, &images,
+		&r.Hash, &r.NotifiedHash, &detailAt, &r.CommentType, &r.CommentID,
+		&r.PinRPID, &r.PinUser, &r.PinText, &r.PinLikes, &r.PinReplies, &r.PinAt,
+		&r.PinNotified, &pinChecked, &delivered, &video, &r.Duration, &r.Jump,
+		&r.Bvid, &charging, &r.ChargingHint, &r.Kind, &r.Additional, &r.Orig,
+	)
 	if err != nil {
-		return row{}, false, err
+		return row{}, err
 	}
 	if images != "" && json.Unmarshal([]byte(images), &r.Images) != nil {
-		return row{}, false, fmt.Errorf("图片记录损坏")
+		return row{}, fmt.Errorf("图片记录损坏")
 	}
 	r.DetailAt = time.Unix(detailAt, 0)
 	r.PinChecked = time.Unix(pinChecked, 0)
 	r.Delivered = delivered == 1
 	r.Video = video == 1
 	r.Charging = charging == 1
+	return r, nil
+}
+
+func scanPost(sc rowScanner) (post, error) {
+	var p post
+	var images string
+	var video, charging int
+	err := sc.Scan(
+		&p.ID, &p.PubTS, &p.PubLabel, &p.Author, &p.Summary, &p.Text, &images,
+		&p.CommentType, &p.CommentID, &video, &p.Duration, &p.Jump, &p.Bvid,
+		&charging, &p.ChargingHint, &p.Kind, &p.Additional, &p.Orig,
+	)
+	if err != nil {
+		return post{}, err
+	}
+	p.Video = video == 1
+	p.Charging = charging == 1
+	if images != "" && json.Unmarshal([]byte(images), &p.Images) != nil {
+		return post{}, fmt.Errorf("图片记录损坏")
+	}
+	return p, nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func (s *store) Get(id string) (row, bool, error) {
+	r, err := scanRow(s.db.QueryRow("SELECT "+dynamicsRowColumns+" FROM dynamics WHERE opus_id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return row{}, false, nil
+	}
+	if err != nil {
+		return row{}, false, err
+	}
 	return r, true, nil
 }
 
@@ -316,20 +366,8 @@ func (s *store) Save(r row) error {
 	if err != nil {
 		return err
 	}
-	delivered := 0
-	if r.Delivered {
-		delivered = 1
-	}
-	video := 0
-	if r.Video {
-		video = 1
-	}
-	charging := 0
-	if r.Charging {
-		charging = 1
-	}
-	_, err = s.db.Exec(`INSERT INTO dynamics (opus_id, pub_ts, pub_label, author, summary, text, images, hash, notified_hash, detail_at, comment_type, comment_id, pin_rpid, pin_user, pin_text, pin_likes, pin_replies, pin_at, pin_notified, pin_checked, delivered, video, duration, jump, bvid, charging, charging_hint, kind, additional)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = s.db.Exec(`INSERT INTO dynamics (`+dynamicsRowColumns+`)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(opus_id) DO UPDATE SET
   pub_ts = excluded.pub_ts,
   pub_label = excluded.pub_label,
@@ -358,8 +396,9 @@ ON CONFLICT(opus_id) DO UPDATE SET
   charging = excluded.charging,
   charging_hint = excluded.charging_hint,
   kind = excluded.kind,
-  additional = excluded.additional`,
-		r.ID, r.PubTS, r.PubLabel, r.Author, r.Summary, r.Text, string(images), r.Hash, r.NotifiedHash, r.DetailAt.Unix(), r.CommentType, r.CommentID, r.PinRPID, r.PinUser, r.PinText, r.PinLikes, r.PinReplies, r.PinAt, r.PinNotified, r.PinChecked.Unix(), delivered, video, r.Duration, r.Jump, r.Bvid, charging, r.ChargingHint, r.Kind, r.Additional)
+  additional = excluded.additional,
+  orig = excluded.orig`,
+		r.ID, r.PubTS, r.PubLabel, r.Author, r.Summary, r.Text, string(images), r.Hash, r.NotifiedHash, r.DetailAt.Unix(), r.CommentType, r.CommentID, r.PinRPID, r.PinUser, r.PinText, r.PinLikes, r.PinReplies, r.PinAt, r.PinNotified, r.PinChecked.Unix(), boolToInt(r.Delivered), boolToInt(r.Video), r.Duration, r.Jump, r.Bvid, boolToInt(r.Charging), r.ChargingHint, r.Kind, r.Additional, r.Orig)
 	return err
 }
 
@@ -369,7 +408,7 @@ func (s *store) KeepOld(cutoff int64) error {
 }
 
 func (s *store) UnsentSince(cutoff int64) ([]post, error) {
-	rows, err := s.db.Query(`SELECT d.opus_id, d.pub_ts, d.pub_label, d.author, d.summary, d.text, d.images, d.comment_type, d.comment_id, d.video, d.duration, d.jump, d.bvid, d.charging, d.charging_hint, d.kind, d.additional
+	rows, err := s.db.Query(`SELECT `+dynamicsPostColumns+`
 FROM dynamics d
 WHERE d.delivered = 0 AND d.pub_ts >= ?
   AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.opus_id = d.opus_id AND o.kind = 'new')
@@ -380,16 +419,9 @@ ORDER BY d.pub_ts, CAST(d.opus_id AS INTEGER), d.opus_id`, cutoff)
 	defer func() { logClose(rows.Close()) }()
 	var posts []post
 	for rows.Next() {
-		var p post
-		var images string
-		var video, charging int
-		if err := rows.Scan(&p.ID, &p.PubTS, &p.PubLabel, &p.Author, &p.Summary, &p.Text, &images, &p.CommentType, &p.CommentID, &video, &p.Duration, &p.Jump, &p.Bvid, &charging, &p.ChargingHint, &p.Kind, &p.Additional); err != nil {
+		p, err := scanPost(rows)
+		if err != nil {
 			return nil, err
-		}
-		p.Video = video == 1
-		p.Charging = charging == 1
-		if images != "" && json.Unmarshal([]byte(images), &p.Images) != nil {
-			return nil, fmt.Errorf("图片记录损坏")
 		}
 		posts = append(posts, p)
 	}
@@ -405,7 +437,7 @@ func (s *store) Count() (int, error) {
 func (s *store) Meta(key string) (string, error) {
 	var v string
 	err := s.db.QueryRow(`SELECT v FROM meta WHERE k = ?`, key).Scan(&v)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return v, err

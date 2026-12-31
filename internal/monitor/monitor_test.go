@@ -137,10 +137,10 @@ func TestEditCardMatchesObservedPost(t *testing.T) {
 	if got.Template != "yellow" || !strings.Contains(got.Title, "呆咪 编辑了动态") {
 		t.Fatalf("header %+v", got)
 	}
-	if !strings.Contains(got.Body, "<font color='green'>过去1-2个月内更是涌现出新世界发展、华发、华润置地一门三豪杰的壮举，导致彻底嫁不出去了") {
+	if !strings.Contains(got.Body, "<font color='green'>**过去1-2个月内更是涌现出新世界发展、华发、华润置地一门三豪杰的壮举，导致彻底嫁不出去了**</font>") {
 		t.Fatalf("missing insertion: %s", got.Body)
 	}
-	if !strings.Contains(got.Body, "<font color='red'>导致嫁不出去") {
+	if !strings.Contains(got.Body, "<font color='red'>~~导致嫁不出去~~</font>") {
 		t.Fatalf("missing deletion: %s", got.Body)
 	}
 	if !strings.Contains(got.Footer, "2026-12-10 12:17") || got.Button != "查看动态" || len(got.ImageGroups) != 1 || len(got.ImageGroups[0].URLs) != 1 || !got.CompactImages {

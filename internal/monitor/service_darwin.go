@@ -32,7 +32,10 @@ func domain() string {
 }
 
 func plistPath() string {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = os.Getenv("HOME")
+	}
 	return filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist")
 }
 
