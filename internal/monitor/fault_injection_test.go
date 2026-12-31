@@ -14,22 +14,25 @@ import (
 )
 
 type recordingMetrics struct {
-	mu            sync.Mutex
-	publishToPush int
-	pollCount     int
-	biliAPICalls  map[string]int
-	biliRisks     map[string]int
-	lastBackoff   time.Duration
-	feishuCalls   map[string]int
-	imageCache    map[string]int
+	mu                   sync.Mutex
+	publishToPush        int
+	pollCount            int
+	biliAPICalls         map[string]int
+	biliRisks            map[string]int
+	lastBackoff          time.Duration
+	lastAdaptiveInterval time.Duration
+	policyAdvisory       map[string]bool
+	feishuCalls          map[string]int
+	imageCache           map[string]int
 }
 
 func newRecordingMetrics() *recordingMetrics {
 	return &recordingMetrics{
-		biliAPICalls: map[string]int{},
-		biliRisks:    map[string]int{},
-		feishuCalls:  map[string]int{},
-		imageCache:   map[string]int{},
+		biliAPICalls:   map[string]int{},
+		biliRisks:      map[string]int{},
+		policyAdvisory: map[string]bool{},
+		feishuCalls:    map[string]int{},
+		imageCache:     map[string]int{},
 	}
 }
 
@@ -60,6 +63,18 @@ func (m *recordingMetrics) IncBiliRiskEvent(endpoint, code string) {
 func (m *recordingMetrics) SetBiliRiskBackoff(d time.Duration) {
 	m.mu.Lock()
 	m.lastBackoff = d
+	m.mu.Unlock()
+}
+
+func (m *recordingMetrics) SetAdaptiveInterval(d time.Duration) {
+	m.mu.Lock()
+	m.lastAdaptiveInterval = d
+	m.mu.Unlock()
+}
+
+func (m *recordingMetrics) SetPolicyAdvisory(reason string, active bool) {
+	m.mu.Lock()
+	m.policyAdvisory[reason] = active
 	m.mu.Unlock()
 }
 
@@ -221,8 +236,8 @@ func TestFaultInjectionBiliRiskControlAndEmptyFeed(t *testing.T) {
 	if rec.biliRisks["feed_space:empty_feed"] != 1 {
 		t.Fatalf("expected empty_feed risk=1, got %v", rec.biliRisks)
 	}
-	if wait != 90*time.Second {
-		t.Fatalf("empty_feed should use adaptive 90s cooldown, got %v", wait)
+	if wait != 75*time.Second {
+		t.Fatalf("empty_feed should use bounded 75s cooldown, got %v", wait)
 	}
 
 	// Poll 3: HTTP 412 -> records 412 risk and triggers exponential backoff
@@ -251,8 +266,8 @@ func TestFaultInjectionBiliRiskControlAndEmptyFeed(t *testing.T) {
 	if rec.biliRisks["feed_space:-352"] < 1 {
 		t.Fatalf("expected -352 risk >= 1, got %v", rec.biliRisks)
 	}
-	if rec.lastBackoff != 6*a.Config.Interval {
-		t.Fatalf("expected 6m backoff, got %v", rec.lastBackoff)
+	if rec.lastBackoff != 5*a.Config.Interval {
+		t.Fatalf("expected 5m backoff, got %v", rec.lastBackoff)
 	}
 
 	// Poll 5: recovery -> backoff resets to 0, zero false edit cards

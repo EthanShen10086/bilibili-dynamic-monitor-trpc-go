@@ -3,7 +3,6 @@ package monitor
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -47,6 +46,7 @@ type app struct {
 	Send       sender
 	Transcript transcriptSubmitter
 	Metrics    Metrics
+	Policy     *adaptivePolicy
 	Now        func() time.Time
 	RandFloat  func() float64
 	Delay      time.Duration
@@ -64,6 +64,21 @@ func (a *app) setMetrics(m Metrics) {
 		f.Metrics = m
 		a.Send = f
 	}
+	if m != nil {
+		p := a.policy()
+		m.SetAdaptiveInterval(p.Interval())
+		m.SetPolicyAdvisory(policyAdvisoryNeedSessData, p.Advisory())
+	}
+}
+
+func (a *app) policy() *adaptivePolicy {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.Policy == nil {
+		hasCookie := strings.TrimSpace(a.Config.SessData) != "" || strings.TrimSpace(a.Config.Cookie) != ""
+		a.Policy = newAdaptivePolicy(a.Config.Interval, hasCookie)
+	}
+	return a.Policy
 }
 
 func (a *app) now() time.Time {
@@ -197,7 +212,7 @@ func (a *app) Loop(ctx context.Context) error {
 		}
 		err := a.Poll(ctx)
 		baseWait = a.nextWait(err, baseWait)
-		sleepWait = jitterDuration(baseWait, pollJitterFraction, a.randUnit())
+		sleepWait = jitterWait(baseWait, err, a.randUnit())
 		a.note(err, sleepWait)
 		if ctx.Err() != nil {
 			return nil
@@ -206,7 +221,7 @@ func (a *app) Loop(ctx context.Context) error {
 }
 
 func (a *app) nextWait(err error, wait time.Duration) time.Duration {
-	return nextBackoffWait(a.Config.Interval, err, wait)
+	return nextBackoffWait(a.policy().Interval(), err, wait)
 }
 
 type pollHighlight struct {
@@ -246,15 +261,34 @@ func (a *app) fetchList(ctx context.Context) ([]post, error) {
 	items, err := a.Source.List(ctx, a.Config.Mid)
 	if err != nil {
 		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(err)})
-		var be *biliError
-		if errors.As(err, &be) && be.Kind == "empty_feed" {
+		if isEmptyFeedError(err) {
 			a.bumpEmptyListStreak()
+			a.recordFeedOutcome(true)
 		}
 		return nil, err
 	}
 	a.clearEmptyListStreak()
+	a.recordFeedOutcome(false)
 	Event(a.Config.Root, "list_ok", map[string]any{"count": len(items)})
 	return items, nil
+}
+
+func (a *app) recordFeedOutcome(emptyFeed bool) {
+	p := a.policy()
+	ch, changed := p.Record(emptyFeed)
+	if a.Metrics != nil {
+		a.Metrics.SetAdaptiveInterval(p.Interval())
+		a.Metrics.SetPolicyAdvisory(policyAdvisoryNeedSessData, ch.Advisory)
+	}
+	if changed {
+		Event(a.Config.Root, "policy_adjusted", map[string]any{
+			"reason":           ch.Reason,
+			"empty_feed_ratio": ch.EmptyFeedRatio,
+			"from_seconds":     ch.FromSeconds,
+			"to_seconds":       ch.ToSeconds,
+			"has_cookie":       ch.HasCookie,
+		})
+	}
 }
 
 func (a *app) Poll(ctx context.Context) error {
@@ -770,7 +804,11 @@ func (a *app) note(err error, wait time.Duration) {
 		a.state.LastError = ""
 	}
 	if a.Metrics != nil {
-		if err != nil && wait > a.Config.Interval {
+		baseInterval := a.Config.Interval
+		if a.Policy != nil {
+			baseInterval = a.Policy.Interval()
+		}
+		if err != nil && wait > baseInterval {
 			a.Metrics.SetBiliRiskBackoff(wait)
 		} else {
 			a.Metrics.SetBiliRiskBackoff(0)
@@ -864,10 +902,25 @@ func (s Status) liveWindow() time.Duration {
 	return window
 }
 
-// Health fails when the last poll left an error, or the last successful list is too old.
+const transientEmptyFeedHealthWindow = 4 * time.Minute
+
+func (s Status) isTransientEmptyFeed(now time.Time) bool {
+	if s.EmptyListStreak <= 0 || s.LastListOK.IsZero() {
+		return false
+	}
+	if !strings.Contains(s.LastError, "动态列表是空的") {
+		return false
+	}
+	return now.Sub(s.LastListOK) < transientEmptyFeedHealthWindow
+}
+
+// Health fails when the last poll left a non-transient error, or the last successful list is too old.
 func (s Status) Health(now time.Time) error {
 	if !s.Live(now) {
 		return fmt.Errorf("进程没有按时轮询")
+	}
+	if s.isTransientEmptyFeed(now) {
+		return nil
 	}
 	if s.LastError != "" {
 		return fmt.Errorf("%s", RedactSecrets(s.LastError))

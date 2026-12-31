@@ -38,16 +38,18 @@ type Telemetry struct {
 	lastPoll prometheus.Gauge
 	lastOK   prometheus.Gauge
 
-	publishToPush *prometheus.HistogramVec
-	pollDuration  prometheus.Histogram
-	biliRequests  *prometheus.CounterVec
-	biliDuration  *prometheus.HistogramVec
-	biliRisk      *prometheus.CounterVec
-	biliBackoff   prometheus.Gauge
-	feishuReqs    *prometheus.CounterVec
-	feishuDur     *prometheus.HistogramVec
-	imageCache    *prometheus.CounterVec
-	startTime     prometheus.Gauge
+	publishToPush    *prometheus.HistogramVec
+	pollDuration     prometheus.Histogram
+	biliRequests     *prometheus.CounterVec
+	biliDuration     *prometheus.HistogramVec
+	biliRisk         *prometheus.CounterVec
+	biliBackoff      prometheus.Gauge
+	adaptiveInterval prometheus.Gauge
+	policyAdvisory   *prometheus.GaugeVec
+	feishuReqs       *prometheus.CounterVec
+	feishuDur        *prometheus.HistogramVec
+	imageCache       *prometheus.CounterVec
+	startTime        prometheus.Gauge
 
 	mu sync.Mutex
 }
@@ -124,6 +126,14 @@ func (t *Telemetry) initBusinessMetrics() {
 		Name: "dynamic_monitor_bili_risk_backoff_seconds",
 		Help: "Current Bilibili risk-control backoff wait duration in seconds.",
 	})
+	t.adaptiveInterval = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_adaptive_interval_seconds",
+		Help: "Current self-adjusted base poll interval in seconds.",
+	})
+	t.policyAdvisory = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_policy_advisory",
+		Help: "Policy advisory indicator (0=none, 1=advisory active).",
+	}, []string{"reason"})
 	t.feishuReqs = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "dynamic_monitor_feishu_requests_total",
 		Help: "Total Feishu API/webhook requests by operation and outcome.",
@@ -144,6 +154,8 @@ func (t *Telemetry) initBusinessMetrics() {
 		t.biliDuration,
 		t.biliRisk,
 		t.biliBackoff,
+		t.adaptiveInterval,
+		t.policyAdvisory,
 		t.feishuReqs,
 		t.feishuDur,
 		t.imageCache,
@@ -184,6 +196,8 @@ func (t *Telemetry) preinitSeries() {
 	t.biliRisk.WithLabelValues("feed_space", "412")
 	t.biliRisk.WithLabelValues("feed_space", "-352")
 	t.biliRisk.WithLabelValues("feed_space", "empty_feed")
+	t.adaptiveInterval.Set(60)
+	t.policyAdvisory.WithLabelValues("need_sessdata").Set(0)
 	t.feishuReqs.WithLabelValues("webhook", "ok")
 	t.feishuDur.WithLabelValues("webhook")
 	for _, r := range []string{"mem_hit", "db_hit", "miss"} {
@@ -246,6 +260,30 @@ func (t *Telemetry) SetBiliRiskBackoff(d time.Duration) {
 		sec = 0
 	}
 	t.biliBackoff.Set(sec)
+}
+
+// SetAdaptiveInterval sets the current self-adjusted base poll interval in seconds.
+func (t *Telemetry) SetAdaptiveInterval(d time.Duration) {
+	if t == nil {
+		return
+	}
+	sec := d.Seconds()
+	if sec < 0 {
+		sec = 0
+	}
+	t.adaptiveInterval.Set(sec)
+}
+
+// SetPolicyAdvisory sets a policy advisory gauge (0 or 1) for the given reason.
+func (t *Telemetry) SetPolicyAdvisory(reason string, active bool) {
+	if t == nil {
+		return
+	}
+	val := 0.0
+	if active {
+		val = 1
+	}
+	t.policyAdvisory.WithLabelValues(reason).Set(val)
 }
 
 // ObserveFeishu records a Feishu request count and duration.

@@ -7,17 +7,30 @@ import (
 )
 
 const (
-	maxRateLimitBackoff = 15 * time.Minute
-	maxEmptyFeedBackoff = 5 * time.Minute
-	pollJitterFraction  = 0.12
-	pauseJitterFraction = 0.33
+	maxRateLimitBackoff     = 15 * time.Minute
+	maxEmptyFeedBackoff     = 3 * time.Minute
+	pollJitterFraction      = 0.12
+	emptyFeedJitterFraction = 0.10
+	pauseJitterFraction     = 0.33
 )
 
+var emptyFeedBackoffSteps = []time.Duration{
+	75 * time.Second,
+	110 * time.Second,
+	150 * time.Second,
+	maxEmptyFeedBackoff,
+}
+
+func isEmptyFeedError(err error) bool {
+	var be *biliError
+	return errors.As(err, &be) && be.Kind == "empty_feed"
+}
+
 // nextBackoffWait chooses the unjittered sleep before the next poll.
-// Empty-feed soft risk control uses a smooth adaptive cooldown (e.g. 90s ->
-// 150s -> 250s -> cap 300s) and immediately resets to interval on recovery.
-// Hard rate-limit and other retryable errors use exponential backoff up to
-// maxRateLimitBackoff.
+// Empty-feed soft risk control uses a bounded cooldown (75s -> 110s -> 150s ->
+// cap 180s) so worst-case delay never exceeds 3 minutes, and resets immediately
+// to interval on recovery. Hard rate-limit and other retryable errors use
+// exponential backoff up to maxRateLimitBackoff.
 func nextBackoffWait(interval time.Duration, err error, prior time.Duration) time.Duration {
 	if interval <= 0 {
 		interval = time.Minute
@@ -45,18 +58,35 @@ func nextEmptyFeedWait(interval, prior time.Duration) time.Duration {
 	if interval > capWait {
 		capWait = interval
 	}
-	if prior <= interval {
-		first := interval + interval/2
-		if first > capWait {
-			return capWait
-		}
-		return first
+	ref := prior
+	if ref < interval {
+		ref = interval
 	}
-	next := prior + (prior*2)/3
-	if next > capWait {
+	for _, step := range emptyFeedBackoffSteps {
+		if step > ref {
+			if step > capWait {
+				return capWait
+			}
+			return step
+		}
+	}
+	return capWait
+}
+
+// jitterWait applies symmetric jitter to base, enforcing the <=180s hard cap on empty_feed.
+func jitterWait(base time.Duration, err error, unit float64) time.Duration {
+	if !isEmptyFeedError(err) {
+		return jitterDuration(base, pollJitterFraction, unit)
+	}
+	out := jitterDuration(base, emptyFeedJitterFraction, unit)
+	capWait := maxEmptyFeedBackoff
+	if base > capWait {
+		capWait = base
+	}
+	if out > capWait {
 		return capWait
 	}
-	return next
+	return out
 }
 
 // jitterDuration applies symmetric ±fraction jitter to base using unit in [0, 1).
