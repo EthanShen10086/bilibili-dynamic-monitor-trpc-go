@@ -8,6 +8,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -39,14 +43,14 @@ func (f feishu) Send(ctx context.Context, c card) error {
 	if f.Webhook == "" {
 		return fmt.Errorf("还没有配置飞书 Webhook")
 	}
-	keys, err := f.imageKeys(ctx, c.Images)
+	images, err := f.imageKeys(ctx, c.Images)
 	if err != nil {
 		return err
 	}
-	if len(c.Images) > 0 && f.AppID != "" && f.AppSecret != "" && len(keys) == 0 {
+	if len(c.Images) > 0 && f.AppID != "" && f.AppSecret != "" && len(images) == 0 {
 		return fmt.Errorf("配图没有上传成功")
 	}
-	payload := cardPayload(c, keys)
+	payload := cardPayload(c, images)
 	if f.Secret != "" {
 		stamp := strconv.FormatInt(time.Now().Unix(), 10)
 		payload["timestamp"] = stamp
@@ -100,7 +104,7 @@ var (
 	feishuImages     sync.Map
 )
 
-func cardPayload(c card, keys []string) map[string]any {
+func cardPayload(c card, images []cardImage) map[string]any {
 	button := c.Button
 	if button == "" {
 		button = "查看动态"
@@ -112,7 +116,7 @@ func cardPayload(c card, keys []string) map[string]any {
 	elements := []any{
 		map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Body}},
 	}
-	elements = append(elements, imageElements(keys, c.CompactImages)...)
+	elements = append(elements, imageElements(images, c.CompactImages)...)
 	if strings.TrimSpace(c.Footer) != "" {
 		elements = append(elements, map[string]any{"tag": "div", "text": map[string]string{"tag": "lark_md", "content": c.Footer}})
 	}
@@ -140,65 +144,125 @@ func cardPayload(c card, keys []string) map[string]any {
 	}
 }
 
-// imageElements 生成卡片配图元素。
-// 视频/直播封面（compact=false）逐张用 img + mode=fit_horizontal 铺满展示。
-// 动态配图只有 1 张时仍用 img + scale_type=crop_center + size=large（160x160 居中方图缩略图）。
-// 动态配图 2 张及以上时改用飞书卡片 JSON 1.0 多图混排 img_combination 相册网格：
-//   - 2 张、4 张：bisect（等分双列，每行两个等大正方形，最多 6 张）
-//   - 3 张、5~9 张：trisect（等分三列，每行三个等大正方形，最多 9 张）
-//
-// 超过某个模式上限的图片不会显示，所以上传上限 9 张以内一块就能放下；万一更多则按 9 张一块拆分。
-func imageElements(keys []string, compact bool) []any {
-	var out []any
-	if !compact || len(keys) <= 1 {
-		for _, key := range keys {
-			img := map[string]any{
-				"tag":     "img",
-				"img_key": key,
-				"alt":     map[string]string{"tag": "plain_text", "content": "配图"},
-				"preview": true,
-			}
-			if compact {
-				// 动态配图：使用飞书卡片 JSON 1.0 官方字段 scale_type + size（large = 160x160 居中方图裁剪），
-				// 避免历史字段 mode=crop_center + compact_width=true 对竖屏长图不裁剪的问题；点击 preview 仍可看原图。
-				img["scale_type"] = "crop_center"
-				img["size"] = "large"
-			} else {
-				img["mode"] = "fit_horizontal"
-			}
-			out = append(out, img)
-		}
-		return out
-	}
-	for len(keys) > 0 {
-		chunk := keys
-		if len(chunk) > 9 {
-			chunk = keys[:9]
-		}
-		keys = keys[len(chunk):]
-		if len(chunk) == 1 {
-			out = append(out, imageElements(chunk, true)...)
-			continue
-		}
-		mode := "trisect"
-		if len(chunk) == 2 || len(chunk) == 4 {
-			mode = "bisect"
-		}
-		list := make([]any, 0, len(chunk))
-		for _, key := range chunk {
-			list = append(list, map[string]any{"img_key": key})
-		}
-		out = append(out, map[string]any{
-			"tag":              "img_combination",
-			"combination_mode": mode,
-			"corner_radius":    "8px",
-			"img_list":         list,
-		})
+// cardImage 是一张已上传到飞书的配图。Width/Height 为下载时读到的原始像素尺寸，
+// 读不出尺寸时为 0，此时按竖图/方图处理（保持紧凑方图缩略）。
+type cardImage struct {
+	Key    string
+	Width  int
+	Height int
+}
+
+// wide 判断是否为横向宽图。宽图若按 1:1 居中裁剪，左右两侧的文字会被切掉。
+func (im cardImage) wide() bool {
+	return im.Width > 0 && im.Height > 0 && im.Width*100 > im.Height*105
+}
+
+func plainImages(keys []string) []cardImage {
+	out := make([]cardImage, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, cardImage{Key: key})
 	}
 	return out
 }
 
-func (f feishu) imageKeys(ctx context.Context, urls []string) ([]string, error) {
+func imageAlt() map[string]string {
+	return map[string]string{"tag": "plain_text", "content": "配图"}
+}
+
+// compactImage 生成一张动态配图的 img 组件，点击均可预览原图（preview=true）。
+//   - 竖图/方图/尺寸未知：scale_type=crop_center + size=large，160x160 居中方图缩略图。
+//   - 横向宽图：scale_type=fit_horizontal，完整展示整张图、不裁剪左右边缘；
+//     宽图本身高度小于宽度，展示高度天然紧凑。
+func compactImage(im cardImage) map[string]any {
+	img := map[string]any{
+		"tag":           "img",
+		"img_key":       im.Key,
+		"alt":           imageAlt(),
+		"preview":       true,
+		"corner_radius": "8px",
+	}
+	if im.wide() {
+		img["scale_type"] = "fit_horizontal"
+		return img
+	}
+	img["scale_type"] = "crop_center"
+	img["size"] = "large"
+	return img
+}
+
+// albumColumns 是多图网格每行的列数，与旧机器人一致的三列网格。
+const albumColumns = 3
+
+// albumRow 生成一行三列分栏。不足三张时用空列补齐，保证 2 张图也只占 1/3 宽度，
+// 不会像 img_combination bisect 那样被撑成半张卡片宽的大方块。
+// flex_mode=none + width=weighted 让三列都按 1:1:1 等分；
+// horizontal_spacing=default（8px）在相邻图片之间留出清晰间隔。
+func albumRow(row []cardImage) map[string]any {
+	cols := make([]any, 0, albumColumns)
+	for _, im := range row {
+		cols = append(cols, map[string]any{
+			"tag":            "column",
+			"width":          "weighted",
+			"weight":         1,
+			"vertical_align": "top",
+			"elements":       []any{compactImage(im)},
+		})
+	}
+	for len(cols) < albumColumns {
+		cols = append(cols, map[string]any{
+			"tag":            "column",
+			"width":          "weighted",
+			"weight":         1,
+			"vertical_align": "top",
+			"elements":       []any{},
+		})
+	}
+	return map[string]any{
+		"tag":                "column_set",
+		"flex_mode":          "none",
+		"horizontal_spacing": "default",
+		"columns":            cols,
+	}
+}
+
+// imageElements 生成卡片配图元素。
+// 视频/直播封面（compact=false）逐张用 img + mode=fit_horizontal 铺满展示。
+// 动态配图只有 1 张时单独展示：竖图为 160x160 居中方图，横图完整展示不裁剪。
+// 动态配图 2 张及以上时按每行 3 列的 column_set 网格排列，每张都是独立 img 组件，
+// 点击 preview 可查看原图；列间距 8px，末行不足 3 张用空列补齐。
+func imageElements(images []cardImage, compact bool) []any {
+	var out []any
+	if !compact {
+		for _, im := range images {
+			out = append(out, map[string]any{
+				"tag":     "img",
+				"img_key": im.Key,
+				"alt":     imageAlt(),
+				"preview": true,
+				"mode":    "fit_horizontal",
+			})
+		}
+		return out
+	}
+	if len(images) == 1 {
+		img := compactImage(images[0])
+		if !images[0].wide() {
+			// 单张方图缩略图保持原样，不加圆角。
+			delete(img, "corner_radius")
+		}
+		return append(out, img)
+	}
+	for start := 0; start < len(images); start += albumColumns {
+		end := start + albumColumns
+		if end > len(images) {
+			end = len(images)
+		}
+		out = append(out, albumRow(images[start:end]))
+	}
+	return out
+}
+
+func (f feishu) imageKeys(ctx context.Context, urls []string) ([]cardImage, error) {
 	urls = uniqueImages(urls)
 	if len(urls) == 0 {
 		return nil, nil
@@ -214,27 +278,27 @@ func (f feishu) imageKeys(ctx context.Context, urls []string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(urls))
+	images := make([]cardImage, 0, len(urls))
 	for _, raw := range urls {
 		if cached, ok := feishuImages.Load(raw); ok {
-			key, typed := cached.(string)
+			im, typed := cached.(cardImage)
 			if !typed {
 				return nil, fmt.Errorf("配图缓存损坏")
 			}
-			keys = append(keys, key)
+			images = append(images, im)
 			continue
 		}
-		key, err := f.uploadImage(ctx, token, raw)
+		im, err := f.uploadImage(ctx, token, raw)
 		if err != nil {
 			return nil, err
 		}
-		feishuImages.Store(raw, key)
-		keys = append(keys, key)
+		feishuImages.Store(raw, im)
+		images = append(images, im)
 	}
-	if len(keys) != len(urls) {
+	if len(images) != len(urls) {
 		return nil, fmt.Errorf("配图没有全部上传")
 	}
-	return keys, nil
+	return images, nil
 }
 
 func (f feishu) tenantToken(ctx context.Context) (string, error) {
@@ -279,55 +343,55 @@ func (f feishu) tenantToken(ctx context.Context) (string, error) {
 	return feishuToken, nil
 }
 
-func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (string, error) {
+func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (cardImage, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return cardImage{}, err
 	}
 	req.Header.Set("Referer", "https://www.bilibili.com/")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Accept", "image/jpeg,image/png,image/webp,image/*;q=0.8")
 	resp, err := f.client().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("配图下载失败")
+		return cardImage{}, fmt.Errorf("配图下载失败")
 	}
 	defer closeBody(resp.Body)
 	img, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20+1))
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(img) == 0 {
-		return "", fmt.Errorf("配图下载失败")
+		return cardImage{}, fmt.Errorf("配图下载失败")
 	}
 	if len(img) > 10<<20 {
-		return "", fmt.Errorf("配图超过飞书 10MB 限制")
+		return cardImage{}, fmt.Errorf("配图超过飞书 10MB 限制")
 	}
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	part, err := w.CreateFormFile("image", imageFilename(img, resp.Header.Get("Content-Type")))
 	if err != nil {
-		return "", err
+		return cardImage{}, err
 	}
 	if _, err := part.Write(img); err != nil {
-		return "", err
+		return cardImage{}, err
 	}
 	if err := w.WriteField("image_type", "message"); err != nil {
-		return "", err
+		return cardImage{}, err
 	}
 	if err := w.Close(); err != nil {
-		return "", err
+		return cardImage{}, err
 	}
 	up, err := http.NewRequestWithContext(ctx, http.MethodPost, f.apiBase()+"/open-apis/im/v1/images", &buf)
 	if err != nil {
-		return "", err
+		return cardImage{}, err
 	}
 	up.Header.Set("Authorization", "Bearer "+token)
 	up.Header.Set("Content-Type", w.FormDataContentType())
 	got, err := f.client().Do(up)
 	if err != nil {
-		return "", fmt.Errorf("配图上传失败")
+		return cardImage{}, fmt.Errorf("配图上传失败")
 	}
 	defer closeBody(got.Body)
 	raw, err := io.ReadAll(io.LimitReader(got.Body, 1<<20))
 	if err != nil {
-		return "", fmt.Errorf("配图上传失败")
+		return cardImage{}, fmt.Errorf("配图上传失败")
 	}
 	var out struct {
 		Code int `json:"code"`
@@ -336,9 +400,43 @@ func (f feishu) uploadImage(ctx context.Context, token, rawURL string) (string, 
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &out) != nil || out.Code != 0 || out.Data.ImageKey == "" {
-		return "", fmt.Errorf("配图上传失败")
+		return cardImage{}, fmt.Errorf("配图上传失败")
 	}
-	return out.Data.ImageKey, nil
+	width, height := imageSize(img)
+	return cardImage{Key: out.Data.ImageKey, Width: width, Height: height}, nil
+}
+
+// imageSize 读取图片像素尺寸，不产生额外网络请求（复用上传前已下载的字节）。
+// 支持 JPEG/PNG/GIF（标准库）以及 WebP（自行解析文件头）。无法识别时返回 0, 0。
+func imageSize(img []byte) (int, int) {
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(img)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		return cfg.Width, cfg.Height
+	}
+	return webpSize(img)
+}
+
+func webpSize(b []byte) (int, int) {
+	if len(b) < 30 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WEBP" {
+		return 0, 0
+	}
+	le16 := func(p []byte) int { return int(p[0]) | int(p[1])<<8 }
+	le24 := func(p []byte) int { return int(p[0]) | int(p[1])<<8 | int(p[2])<<16 }
+	switch string(b[12:16]) {
+	case "VP8X":
+		return le24(b[24:27]) + 1, le24(b[27:30]) + 1
+	case "VP8L":
+		if b[20] != 0x2f {
+			return 0, 0
+		}
+		bits := uint32(b[21]) | uint32(b[22])<<8 | uint32(b[23])<<16 | uint32(b[24])<<24
+		return int(bits&0x3fff) + 1, int((bits>>14)&0x3fff) + 1
+	case "VP8 ":
+		if b[23] != 0x9d || b[24] != 0x01 || b[25] != 0x2a {
+			return 0, 0
+		}
+		return le16(b[26:28]) & 0x3fff, le16(b[28:30]) & 0x3fff
+	}
+	return 0, 0
 }
 
 func (f feishu) apiBase() string {

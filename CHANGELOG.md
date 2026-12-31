@@ -4,6 +4,9 @@
 
 ## [Unreleased]
 
+### 修复
+- 多图动态配图改为三列分栏网格，并按图片宽高选择裁剪方式：此前 2 张或 4 张配图使用 img_combination 的 bisect，两张图会被撑成半张卡片宽的大方块、彼此几乎没有间隔；且所有动态配图都按 1:1 居中裁剪，横向宽图（如 2026-12-31 13:23 动态的 1320×850、1320×996 截图）左右两侧文字会被切掉。现在动态配图 2 张及以上时使用卡片 JSON 1.0 分栏组件 column_set，每行固定 3 列（flex_mode: none + 每列 width: weighted、weight: 1），末行不足 3 张用空列补齐，因此 2 张图也只占 1/3 宽度；列间距 horizontal_spacing: default（8px），相邻白底截图之间有清晰间隔。每格是独立的 img 组件并设置 preview: true，点击可查看原图。上传前已下载的图片字节会顺带读取像素尺寸（JPEG/PNG/GIF 用标准库，WebP 解析文件头，无额外网络请求）：竖图/方图仍用 scale_type: crop_center + size: large 紧凑方图；横向宽图（宽 > 高×1.05）改用 scale_type: fit_horizontal 完整展示，不再裁掉左右边缘。单张横向宽图同样完整展示；单张竖图/方图保持 160×160 方图缩略图。视频/直播封面仍为 mode: fit_horizontal 铺满展示。
+
 ### 新增
 - 多图动态改为飞书原生多图混排相册：动态配图 2 张及以上时使用卡片 JSON 1.0 的 `img_combination` 组件，2 张或 4 张用 `bisect`（等分双列正方形），3 张或 5~9 张用 `trisect`（等分三列九宫格），圆角 `8px`，不再逐张竖排 160×160 缩略图，多图卡片高度明显缩短。单张动态配图仍为 `scale_type: "crop_center"` + `size: "large"` 的 160×160 方图缩略图；视频/直播封面仍为 `mode: "fit_horizontal"` 铺满展示。
 - 补齐并超越旧机器人的 B 站动态类型与飞书卡片适配：
