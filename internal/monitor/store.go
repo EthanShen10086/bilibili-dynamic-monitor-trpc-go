@@ -74,6 +74,13 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE TABLE IF NOT EXISTS meta (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS image_cache (
+  url TEXT PRIMARY KEY,
+  image_key TEXT NOT NULL,
+  width INTEGER NOT NULL DEFAULT 0,
+  height INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
 );`)
 	if err != nil {
 		return err
@@ -406,5 +413,32 @@ func (s *store) Meta(key string) (string, error) {
 
 func (s *store) SetMeta(key, val string) error {
 	_, err := s.db.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, key, val)
+	return err
+}
+
+func (s *store) GetImage(url string) (cardImage, bool) {
+	if s == nil || s.db == nil || url == "" {
+		return cardImage{}, false
+	}
+	var im cardImage
+	err := s.db.QueryRow(`SELECT image_key, width, height FROM image_cache WHERE url = ?`, url).Scan(&im.Key, &im.Width, &im.Height)
+	if err != nil || im.Key == "" {
+		return cardImage{}, false
+	}
+	return im, true
+}
+
+func (s *store) PutImage(url string, im cardImage) error {
+	if s == nil || s.db == nil || url == "" || im.Key == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT INTO image_cache (url, image_key, width, height, updated_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(url) DO UPDATE SET
+  image_key = excluded.image_key,
+  width = excluded.width,
+  height = excluded.height,
+  updated_at = excluded.updated_at`,
+		url, im.Key, im.Width, im.Height, time.Now().Unix())
 	return err
 }

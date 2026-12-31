@@ -84,7 +84,7 @@ func prepare(root string) (*app, error) {
 		Config: cfg,
 		Store:  st,
 		Source: newBiliClient(buvid, cfg.SessData),
-		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret},
+		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret, Cache: st},
 		Now:    time.Now,
 		Delay:  200 * time.Millisecond,
 	}

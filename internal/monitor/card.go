@@ -72,6 +72,7 @@ type card struct {
 	Body          string
 	Link          string
 	Images        []string
+	ImageGroups   []imageGroup
 	Footer        string
 	Button        string
 	Primary       bool
@@ -194,11 +195,18 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 			c.Body = "⚡ **【充电专属】**\n\n" + c.Body
 		}
 	}
-	if strings.TrimSpace(c.Body) == "" {
+	var imgDiff imageDiff
+	if !fresh {
+		imgDiff = diffImages(previous.Images, current.Images)
+	}
+	if strings.TrimSpace(c.Body) == "" && !imgDiff.Changed() {
 		c.Body = "（无正文）"
 	}
 	if len([]rune(c.Body)) > 3500 {
 		c.Body = string([]rune(c.Body)[:3500]) + "…"
+	}
+	if !fresh && imgDiff.Changed() {
+		applyEditImageDiff(&c, current, previous, imgDiff)
 	}
 	c.Body = withAdditional(c.Body, current)
 	if when := current.When(); when != "" {
