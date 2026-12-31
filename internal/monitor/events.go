@@ -2,14 +2,12 @@ package monitor
 
 import (
 	"encoding/json"
-	"errors"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
 )
 
-// Event appends a bounded JSON line to var/events.log (same rotation limits as launchd logs).
+// Event appends a bounded JSON line to var/events.log with automatic size/age rotation.
 func Event(root, name string, details any) {
 	file := filepath.Join(root, "var", "events.log")
 	payload := map[string]any{
@@ -37,24 +35,26 @@ func Event(root, name string, details any) {
 
 const boundedChunk = 64 * 1024
 
-var boundedMu sync.Mutex
+var (
+	boundedMu      sync.Mutex
+	boundedWriters = map[string]*RotatingWriter{}
+)
 
-func appendBoundedLog(file string, p []byte) error {
+func writerForLog(file string) *RotatingWriter {
 	boundedMu.Lock()
 	defer boundedMu.Unlock()
+	if w, ok := boundedWriters[file]; ok {
+		return w
+	}
+	w := NewRotatingWriter(file)
+	boundedWriters[file] = w
+	return w
+}
+
+func appendBoundedLog(file string, p []byte) error {
 	if len(p) > boundedChunk {
 		p = p[len(p)-boundedChunk:]
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return err
-	}
-	if err := RotateLog(file, logLimit, logKeep); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(p)
-	return errors.Join(werr, f.Close())
+	_, err := writerForLog(file).Write(p)
+	return err
 }

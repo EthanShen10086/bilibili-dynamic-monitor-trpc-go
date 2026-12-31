@@ -156,8 +156,9 @@ make install-hooks
 | `make test-all` | `go test`、`go test -race`、`go vet` |
 | `make verify` | 格式、golangci-lint、race 测试、`govulncheck` 与密钥扫描 |
 
-- `pre-commit`：全局 hook → 暂存 Go 文件 gofmt → 密钥泄露检查（`.env`、非空密钥赋值、`ghp_`/`sk-` 令牌、飞书 Webhook）→ `go vet`。
-- `pre-push`：全局 hook → 待推送提交密钥检查 → gofmt → `go vet` → `go test`。
-- GitHub Actions 以 `contents: read` 执行 gofmt、`go vet`、golangci-lint、`govulncheck ./...`、gitleaks（含历史扫描）、测试、race 测试和构建；PR 改了代码却没更新 `CHANGELOG.md`、`README.md` 或 `docs/` 时失败。
+- `pre-commit`：全局 hook → 暂存 Go 文件 gofmt → 密钥泄露检查（`.env`、非空密钥赋值、`ghp_`/`sk-` 令牌、飞书 Webhook）→ `go vet` → `gitleaks`（本机已安装时）。
+- `pre-push`：全局 hook → 待推送提交密钥检查 → gofmt → `go vet` → `CGO_ENABLED=0 go test -count=1 ./...` → `golangci-lint run`（含 `gocyclo <= 20` 圈复杂度硬上限）。
+- GitHub Actions 以 `contents: read` 执行 gofmt、Linux + `GOOS=darwin GOARCH=arm64` 双平台 `go vet`、golangci-lint（含 `gocyclo <= 20`）、`govulncheck ./...`、gitleaks（含历史扫描）、测试、race 测试和双平台构建；PR 改了代码却没更新 `CHANGELOG.md`、`README.md` 或 `docs/` 时失败。
+- `/metrics` 暴露业务黄金指标、B 站风控（`412`/`403`/`429`/`-352`/`-401`/`-412`/`-509`/`-799`/`empty_feed`）、飞书耗时与图床缓存命中率、进程 RSS/启动时间；默认启用 `512 MiB` 软内存上限（可通过 `GOMEMLIMIT` 覆盖），`var/events.log` 与 `var/monitor.log` 自动按 10 MB / 5 备份 / 14 天轮转清理。
 
 变更记录见 [CHANGELOG.md](CHANGELOG.md)。每次合入 `master` 请同步更新。

@@ -204,168 +204,195 @@ func summarizeAdditional(raw *rawAdditional) *additionalInfo {
 		return nil
 	}
 	info := &additionalInfo{Type: strings.TrimSpace(raw.Type)}
+	var ok bool
 	switch info.Type {
 	case "ADDITIONAL_TYPE_RESERVE":
-		r := raw.Reserve
-		if r == nil {
-			return nil
-		}
-		info.Title = r.Title.String()
-		info.Lines = pushLine(info.Lines, r.Desc1.Text.String())
-		info.Lines = pushLine(info.Lines, r.Desc2.Text.String())
-		info.Lines = pushLine(info.Lines, r.Desc3.Text.String())
-		if r.Button != nil && r.Button.Uncheck != nil && r.Button.Uncheck.Disable == 1 {
-			info.Lines = pushLine(info.Lines, r.Button.Uncheck.Text.String())
-		}
-		info.Jump = firstNonEmpty(r.JumpURL, r.Desc1.JumpURL)
+		ok = fillReserveAdditional(info, raw)
 	case "ADDITIONAL_TYPE_VOTE":
-		v := raw.Vote
-		if v == nil {
-			return nil
-		}
-		info.Title = firstNonEmpty(v.Desc.String(), v.Title.String())
-		if v.JoinNum > 0 {
-			info.Lines = pushLine(info.Lines, strconv.FormatInt(int64(v.JoinNum), 10)+"人参与")
-		}
-		var opts []string
-		for _, o := range v.Options {
-			if s := firstNonEmpty(o.Desc.String(), o.Text.String()); s != "" {
-				opts = append(opts, s)
-			}
-		}
-		for _, o := range v.Choices {
-			if s := o.Desc.String(); s != "" {
-				opts = append(opts, s)
-			}
-		}
-		if len(opts) > 4 {
-			opts = append(opts[:4], "…")
-		}
-		if len(opts) > 0 {
-			info.Lines = pushLine(info.Lines, "选项："+strings.Join(opts, " / "))
-		}
+		ok = fillVoteAdditional(info, raw)
 	case "ADDITIONAL_TYPE_UGC":
-		u := raw.UGC
-		if u == nil {
-			return nil
-		}
-		info.Title = u.Title.String()
-		info.Lines = pushLine(info.Lines, u.DescSecond.String())
-		if d := u.Duration.String(); d != "" {
-			info.Lines = pushLine(info.Lines, "时长 "+d)
-		}
-		info.Jump = u.JumpURL
+		ok = fillUGCAdditional(info, raw)
 	case "ADDITIONAL_TYPE_GOODS":
-		g := raw.Goods
-		if g == nil {
-			return nil
-		}
-		info.Title = g.HeadText.String()
-		shown := 0
-		for _, it := range g.Items {
-			if shown >= 3 {
-				info.Lines = pushLine(info.Lines, fmt.Sprintf("等共 %d 件商品", len(g.Items)))
-				break
-			}
-			name := firstNonEmpty(it.Name.String(), it.Brief.String())
-			if name == "" {
-				continue
-			}
-			if price := it.Price.String(); price != "" {
-				if !strings.HasPrefix(price, "¥") && !strings.HasPrefix(price, "￥") {
-					price = "¥" + price
-				}
-				name += " " + price
-			}
-			info.Lines = pushLine(info.Lines, name)
-			shown++
-			if info.Jump == "" {
-				info.Jump = it.JumpURL
-			}
-		}
-		if g.JumpURL != "" {
-			info.Jump = g.JumpURL
-		}
+		ok = fillGoodsAdditional(info, raw)
 	case "ADDITIONAL_TYPE_MATCH":
-		m := raw.Match
-		if m == nil {
-			return nil
-		}
-		info.Title = m.HeadText.String()
-		info.Jump = m.JumpURL
-		if mi := m.Match; mi != nil {
-			if info.Title == "" {
-				info.Title = mi.Title.String()
-			} else {
-				info.Lines = pushLine(info.Lines, mi.Title.String())
-			}
-			if mi.Home != nil && mi.Away != nil {
-				home, away := mi.Home.Name.String(), mi.Away.Name.String()
-				if home != "" && away != "" {
-					info.Lines = pushLine(info.Lines, home+" vs "+away)
-				}
-			}
-			info.Lines = pushLine(info.Lines, mi.SubTitle.String())
-			info.Lines = pushLine(info.Lines, mi.Status.String())
-			if info.Jump == "" {
-				info.Jump = mi.JumpURL
-			}
-		}
-		info.Lines = pushLine(info.Lines, m.Title.String())
-		info.Lines = pushLine(info.Lines, m.Status.String())
+		ok = fillMatchAdditional(info, raw)
 	case "ADDITIONAL_TYPE_LOTTERY", "ADDITIONAL_TYPE_UPOWER_LOTTERY":
-		l := raw.Lottery
-		if info.Type == "ADDITIONAL_TYPE_UPOWER_LOTTERY" && raw.UpowerLottery != nil {
-			l = raw.UpowerLottery
-		}
-		if l == nil {
-			l = raw.UpowerLottery
-		}
-		if l == nil && raw.Common != nil {
-			c := raw.Common
-			info.Title = firstNonEmpty(c.Title.String(), c.HeadText.String())
-			info.Lines = pushLine(info.Lines, c.Desc1.Text.String())
-			info.Lines = pushLine(info.Lines, c.Desc2.Text.String())
-			info.Jump = c.JumpURL
-			break
-		}
-		if l == nil {
-			return nil
-		}
-		info.Title = firstNonEmpty(l.Title.String(), l.HeadText.String())
-		info.Lines = pushLine(info.Lines, l.Desc.Text.String())
-		info.Lines = pushLine(info.Lines, l.Desc1.Text.String())
-		if l.Hint != nil {
-			info.Lines = pushLine(info.Lines, firstNonEmpty(l.Hint.Text.String(), l.Hint.Title.String()))
-		}
-		info.Jump = l.JumpURL
+		ok = fillLotteryAdditional(info, raw)
 	default:
-		// ADDITIONAL_TYPE_COMMON 及其它带 common 结构的附加卡片。
-		c := raw.Common
-		if c == nil {
-			if raw.Reserve != nil {
-				cp := *raw
-				cp.Type = "ADDITIONAL_TYPE_RESERVE"
-				return summarizeAdditional(&cp)
-			}
-			return nil
+		if raw.Common == nil && raw.Reserve != nil {
+			cp := *raw
+			cp.Type = "ADDITIONAL_TYPE_RESERVE"
+			return summarizeAdditional(&cp)
 		}
-		info.Title = firstNonEmpty(c.Title.String(), c.HeadText.String())
-		if head := c.HeadText.String(); head != "" && head != info.Title {
-			info.Lines = pushLine(info.Lines, head)
-		}
-		info.Lines = pushLine(info.Lines, c.Desc1.Text.String())
-		info.Lines = pushLine(info.Lines, c.Desc2.Text.String())
-		info.Jump = c.JumpURL
-		if info.Jump == "" && c.Button != nil {
-			info.Jump = c.Button.JumpURL
-		}
+		ok = fillCommonAdditional(info, raw)
 	}
-	if info.Title == "" && len(info.Lines) == 0 {
+	if !ok || (info.Title == "" && len(info.Lines) == 0) {
 		return nil
 	}
 	info.Jump = httpsURL(strings.TrimSpace(info.Jump))
 	return info
+}
+
+func fillReserveAdditional(info *additionalInfo, raw *rawAdditional) bool {
+	r := raw.Reserve
+	if r == nil {
+		return false
+	}
+	info.Title = r.Title.String()
+	info.Lines = pushLine(info.Lines, r.Desc1.Text.String())
+	info.Lines = pushLine(info.Lines, r.Desc2.Text.String())
+	info.Lines = pushLine(info.Lines, r.Desc3.Text.String())
+	if r.Button != nil && r.Button.Uncheck != nil && r.Button.Uncheck.Disable == 1 {
+		info.Lines = pushLine(info.Lines, r.Button.Uncheck.Text.String())
+	}
+	info.Jump = firstNonEmpty(r.JumpURL, r.Desc1.JumpURL)
+	return true
+}
+
+func fillVoteAdditional(info *additionalInfo, raw *rawAdditional) bool {
+	v := raw.Vote
+	if v == nil {
+		return false
+	}
+	info.Title = firstNonEmpty(v.Desc.String(), v.Title.String())
+	if v.JoinNum > 0 {
+		info.Lines = pushLine(info.Lines, strconv.FormatInt(int64(v.JoinNum), 10)+"人参与")
+	}
+	var opts []string
+	for _, o := range v.Options {
+		if s := firstNonEmpty(o.Desc.String(), o.Text.String()); s != "" {
+			opts = append(opts, s)
+		}
+	}
+	for _, o := range v.Choices {
+		if s := o.Desc.String(); s != "" {
+			opts = append(opts, s)
+		}
+	}
+	if len(opts) > 4 {
+		opts = append(opts[:4], "…")
+	}
+	if len(opts) > 0 {
+		info.Lines = pushLine(info.Lines, "选项："+strings.Join(opts, " / "))
+	}
+	return true
+}
+
+func fillUGCAdditional(info *additionalInfo, raw *rawAdditional) bool {
+	u := raw.UGC
+	if u == nil {
+		return false
+	}
+	info.Title = u.Title.String()
+	info.Lines = pushLine(info.Lines, u.DescSecond.String())
+	if d := u.Duration.String(); d != "" {
+		info.Lines = pushLine(info.Lines, "时长 "+d)
+	}
+	info.Jump = u.JumpURL
+	return true
+}
+
+func fillGoodsAdditional(info *additionalInfo, raw *rawAdditional) bool {
+	g := raw.Goods
+	if g == nil {
+		return false
+	}
+	info.Title = g.HeadText.String()
+	shown := 0
+	for _, it := range g.Items {
+		if shown >= 3 {
+			info.Lines = pushLine(info.Lines, fmt.Sprintf("等共 %d 件商品", len(g.Items)))
+			break
+		}
+		name := firstNonEmpty(it.Name.String(), it.Brief.String())
+		if name == "" {
+			continue
+		}
+		if price := it.Price.String(); price != "" {
+			if !strings.HasPrefix(price, "¥") && !strings.HasPrefix(price, "￥") {
+				price = "¥" + price
+			}
+			name += " " + price
+		}
+		info.Lines = pushLine(info.Lines, name)
+		shown++
+		if info.Jump == "" {
+			info.Jump = it.JumpURL
+		}
+	}
+	if g.JumpURL != "" {
+		info.Jump = g.JumpURL
+	}
+	return true
+}
+
+func fillMatchAdditional(info *additionalInfo, raw *rawAdditional) bool {
+	m := raw.Match
+	if m == nil {
+		return false
+	}
+	info.Title = m.HeadText.String()
+	info.Jump = m.JumpURL
+	if mi := m.Match; mi != nil {
+		if info.Title == "" {
+			info.Title = mi.Title.String()
+		} else {
+			info.Lines = pushLine(info.Lines, mi.Title.String())
+		}
+		if mi.Home != nil && mi.Away != nil {
+			home, away := mi.Home.Name.String(), mi.Away.Name.String()
+			if home != "" && away != "" {
+				info.Lines = pushLine(info.Lines, home+" vs "+away)
+			}
+		}
+		info.Lines = pushLine(info.Lines, mi.SubTitle.String())
+		info.Lines = pushLine(info.Lines, mi.Status.String())
+		if info.Jump == "" {
+			info.Jump = mi.JumpURL
+		}
+	}
+	info.Lines = pushLine(info.Lines, m.Title.String())
+	info.Lines = pushLine(info.Lines, m.Status.String())
+	return true
+}
+
+func fillLotteryAdditional(info *additionalInfo, raw *rawAdditional) bool {
+	l := raw.Lottery
+	if info.Type == "ADDITIONAL_TYPE_UPOWER_LOTTERY" && raw.UpowerLottery != nil {
+		l = raw.UpowerLottery
+	}
+	if l == nil {
+		l = raw.UpowerLottery
+	}
+	if l == nil {
+		return fillCommonAdditional(info, raw)
+	}
+	info.Title = firstNonEmpty(l.Title.String(), l.HeadText.String())
+	info.Lines = pushLine(info.Lines, l.Desc.Text.String())
+	info.Lines = pushLine(info.Lines, l.Desc1.Text.String())
+	if l.Hint != nil {
+		info.Lines = pushLine(info.Lines, firstNonEmpty(l.Hint.Text.String(), l.Hint.Title.String()))
+	}
+	info.Jump = l.JumpURL
+	return true
+}
+
+func fillCommonAdditional(info *additionalInfo, raw *rawAdditional) bool {
+	c := raw.Common
+	if c == nil {
+		return false
+	}
+	info.Title = firstNonEmpty(c.Title.String(), c.HeadText.String())
+	if head := c.HeadText.String(); head != "" && head != info.Title {
+		info.Lines = pushLine(info.Lines, head)
+	}
+	info.Lines = pushLine(info.Lines, c.Desc1.Text.String())
+	info.Lines = pushLine(info.Lines, c.Desc2.Text.String())
+	info.Jump = c.JumpURL
+	if info.Jump == "" && c.Button != nil {
+		info.Jump = c.Button.JumpURL
+	}
+	return true
 }
 
 func encodeAdditional(info *additionalInfo) string {

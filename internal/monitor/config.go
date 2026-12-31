@@ -98,6 +98,45 @@ func LoadEnv(root string) {
 	}
 }
 
+func defaultInt(v, fallback int) int {
+	if v == 0 {
+		return fallback
+	}
+	return v
+}
+
+func defaultStr(v, fallback string) string {
+	if v == "" {
+		return fallback
+	}
+	return v
+}
+
+func parseCatchupSince(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	since, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("catchup_since 需要 RFC3339 时间: %w", err)
+	}
+	return since, nil
+}
+
+func resolveTranscriptConfig(f fileConfig) (string, time.Duration, error) {
+	target := strings.TrimSpace(f.Transcript.Target)
+	if envTarget := strings.TrimSpace(os.Getenv("TRANSCRIPT_TARGET")); envTarget != "" {
+		target = envTarget
+	}
+	target = defaultStr(target, "ip://127.0.0.1:19049")
+	timeoutSec := defaultInt(f.Transcript.TimeoutSeconds, 15)
+	if timeoutSec < 1 {
+		return "", 0, fmt.Errorf("transcript.timeout_seconds 不能小于 1")
+	}
+	return target, time.Duration(timeoutSec) * time.Second, nil
+}
+
 func LoadConfig(root string) (Config, error) {
 	if err := checkEnvPerm(root); err != nil {
 		return Config{}, err
@@ -117,48 +156,17 @@ func LoadConfig(root string) (Config, error) {
 	if f.Notification.Mode != "" && f.Notification.Mode != "feishu_group" {
 		return Config{}, fmt.Errorf("只支持 feishu_group")
 	}
-	interval := f.Bilibili.IntervalSeconds
-	if interval == 0 {
-		interval = 60
-	}
+	interval := defaultInt(f.Bilibili.IntervalSeconds, 60)
 	if interval < 20 {
 		return Config{}, fmt.Errorf("interval_seconds 不能小于 20")
 	}
-	refreshEvery := f.Bilibili.DetailRefreshSeconds
-	if refreshEvery == 0 {
-		refreshEvery = 180
+	since, err := parseCatchupSince(f.Bilibili.CatchupSince)
+	if err != nil {
+		return Config{}, err
 	}
-	refreshCount := f.Bilibili.DetailRefreshCount
-	if refreshCount == 0 {
-		refreshCount = 3
-	}
-	pinCount := f.Bilibili.PinCheckCount
-	if pinCount == 0 {
-		pinCount = 8
-	}
-	limit := f.Bilibili.CatchupLimit
-	if limit == 0 {
-		limit = 20
-	}
-	var since time.Time
-	if strings.TrimSpace(f.Bilibili.CatchupSince) != "" {
-		since, err = time.Parse(time.RFC3339, strings.TrimSpace(f.Bilibili.CatchupSince))
-		if err != nil {
-			return Config{}, fmt.Errorf("catchup_since 需要 RFC3339 时间: %w", err)
-		}
-	}
-	webhookEnv := f.Notification.Group.WebhookEnv
-	if webhookEnv == "" {
-		webhookEnv = "FEISHU_WEBHOOK"
-	}
-	secretEnv := f.Notification.Group.SecretEnv
-	if secretEnv == "" {
-		secretEnv = "FEISHU_WEBHOOK_SECRET"
-	}
-	sqlitePath := f.State.SQLite
-	if sqlitePath == "" {
-		sqlitePath = "var/state.db"
-	}
+	webhookEnv := defaultStr(f.Notification.Group.WebhookEnv, "FEISHU_WEBHOOK")
+	secretEnv := defaultStr(f.Notification.Group.SecretEnv, "FEISHU_WEBHOOK_SECRET")
+	sqlitePath := defaultStr(f.State.SQLite, "var/state.db")
 	if !filepath.IsAbs(sqlitePath) {
 		sqlitePath = filepath.Join(root, sqlitePath)
 	}
@@ -166,30 +174,20 @@ func LoadConfig(root string) (Config, error) {
 	if webhook != "" && !strings.HasPrefix(webhook, "https://open.feishu.cn/open-apis/bot/v2/hook/") {
 		return Config{}, fmt.Errorf("飞书 Webhook 地址不正确")
 	}
-	transcriptTarget := strings.TrimSpace(f.Transcript.Target)
-	if envTarget := strings.TrimSpace(os.Getenv("TRANSCRIPT_TARGET")); envTarget != "" {
-		transcriptTarget = envTarget
-	}
-	if transcriptTarget == "" {
-		transcriptTarget = "ip://127.0.0.1:19049"
-	}
-	timeoutSec := f.Transcript.TimeoutSeconds
-	if timeoutSec == 0 {
-		timeoutSec = 15
-	}
-	if timeoutSec < 1 {
-		return Config{}, fmt.Errorf("transcript.timeout_seconds 不能小于 1")
+	transcriptTarget, transcriptTimeout, err := resolveTranscriptConfig(f)
+	if err != nil {
+		return Config{}, err
 	}
 	return Config{
 		Root:               root,
 		Mid:                f.Bilibili.Mid,
 		DisplayName:        strings.TrimSpace(f.Bilibili.DisplayName),
 		Interval:           time.Duration(interval) * time.Second,
-		DetailRefreshCount: refreshCount,
-		DetailRefreshEvery: time.Duration(refreshEvery) * time.Second,
-		PinCheckCount:      pinCount,
+		DetailRefreshCount: defaultInt(f.Bilibili.DetailRefreshCount, 3),
+		DetailRefreshEvery: time.Duration(defaultInt(f.Bilibili.DetailRefreshSeconds, 180)) * time.Second,
+		PinCheckCount:      defaultInt(f.Bilibili.PinCheckCount, 8),
 		CatchupSince:       since,
-		CatchupLimit:       limit,
+		CatchupLimit:       defaultInt(f.Bilibili.CatchupLimit, 20),
 		Webhook:            webhook,
 		Secret:             os.Getenv(secretEnv),
 		AppID:              strings.TrimSpace(os.Getenv("FEISHU_APP_ID")),
@@ -198,7 +196,7 @@ func LoadConfig(root string) (Config, error) {
 		SQLitePath:         sqlitePath,
 		TranscriptEnabled:  f.Transcript.Enabled,
 		TranscriptTarget:   transcriptTarget,
-		TranscriptTimeout:  time.Duration(timeoutSec) * time.Second,
+		TranscriptTimeout:  transcriptTimeout,
 		TranscriptToken:    strings.TrimSpace(os.Getenv("TRANSCRIPT_API_TOKEN")),
 	}, nil
 }

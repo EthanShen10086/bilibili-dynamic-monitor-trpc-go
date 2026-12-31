@@ -3,6 +3,7 @@ package observability
 import (
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -23,15 +24,56 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 		Tracked:    4,
 		LastError:  "Cookie: SESSDATA=metrics-secret",
 	})
+	telemetry.ObservePublishToPush("opus", "new", -5*time.Second)
+	telemetry.ObservePublishToPush("video", "edit", 12*time.Second)
+	telemetry.ObservePollDuration(250 * time.Millisecond)
+	telemetry.ObserveBiliAPI("feed_space", "ok", 100*time.Millisecond)
+	telemetry.IncBiliRiskEvent("feed_space", "412")
+	telemetry.IncBiliRiskEvent("feed_space", "empty_feed")
+	telemetry.SetBiliRiskBackoff(120 * time.Second)
+	telemetry.ObserveFeishu("webhook", "ok", 80*time.Millisecond)
+	telemetry.IncImageCache("mem_hit")
+	telemetry.IncImageCache("db_hit")
+	telemetry.IncImageCache("miss")
+
 	response := httptest.NewRecorder()
 	telemetry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := response.Body.String()
-	for _, expected := range []string{`dynamic_monitor_health{kind="live"} 1`, `dynamic_monitor_pending_jobs 2`, `dynamic_monitor_tracked_dynamics 4`} {
+	for _, expected := range []string{
+		`dynamic_monitor_health{kind="live"} 1`,
+		`dynamic_monitor_pending_jobs 2`,
+		`dynamic_monitor_tracked_dynamics 4`,
+		`dynamic_monitor_publish_to_push_seconds_count{event="new",kind="opus"} 1`,
+		`dynamic_monitor_publish_to_push_seconds_count{event="edit",kind="video"} 1`,
+		`dynamic_monitor_poll_duration_seconds_count 1`,
+		`dynamic_monitor_bili_api_requests_total{endpoint="feed_space",outcome="ok"} 1`,
+		`dynamic_monitor_bili_api_duration_seconds_count{endpoint="feed_space"} 1`,
+		`dynamic_monitor_bili_risk_events_total{code="412",endpoint="feed_space"} 1`,
+		`dynamic_monitor_bili_risk_events_total{code="empty_feed",endpoint="feed_space"} 1`,
+		`dynamic_monitor_bili_risk_backoff_seconds 120`,
+		`dynamic_monitor_feishu_requests_total{op="webhook",outcome="ok"} 1`,
+		`dynamic_monitor_feishu_duration_seconds_count{op="webhook"} 1`,
+		`dynamic_monitor_image_cache_total{result="mem_hit"} 1`,
+		`dynamic_monitor_image_cache_total{result="db_hit"} 1`,
+		`dynamic_monitor_image_cache_total{result="miss"} 1`,
+		`dynamic_monitor_process_rss_bytes`,
+		`dynamic_monitor_process_start_time_seconds`,
+	} {
 		if !strings.Contains(body, expected) {
-			t.Fatalf("missing %s in %s", expected, body)
+			t.Fatalf("missing %s in metrics output", expected)
 		}
 	}
 	if strings.Contains(body, "metrics-secret") {
 		t.Fatal("metrics expose secret")
+	}
+}
+
+func TestApplyDefaultMemoryLimit(t *testing.T) {
+	prev := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(prev) })
+	t.Setenv("GOMEMLIMIT", "")
+	got := ApplyDefaultMemoryLimit()
+	if got != defaultSoftMemoryLimit {
+		t.Fatalf("expected %d, got %d", defaultSoftMemoryLimit, got)
 	}
 }

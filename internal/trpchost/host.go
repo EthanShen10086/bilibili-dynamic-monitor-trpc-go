@@ -147,7 +147,9 @@ func Run(ctx context.Context, root string) error {
 	if err := trpc.SetupClients(&cfg.Client); err != nil {
 		return fmt.Errorf("初始化 tRPC 客户端: %w", err)
 	}
+	observability.ApplyDefaultMemoryLimit()
 	telemetry := observability.New()
+	app.SetMetrics(telemetry)
 	server := trpc.NewServerWithConfig(cfg)
 	token := strings.TrimSpace(os.Getenv("MONITOR_STATUS_TOKEN"))
 	thttp.RegisterNoProtocolServiceMux(server.Service(ServiceName), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

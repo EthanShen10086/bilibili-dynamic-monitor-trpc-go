@@ -14,7 +14,10 @@ linters:
     - bodyclose
     - durationcheck
     - nolintlint
+    - gocyclo
   settings:
+    gocyclo:
+      min-complexity: 20
     staticcheck:
       checks: ["all", "-QF1003"]
     errcheck:
@@ -27,9 +30,9 @@ linters:
     presets: []
     rules:
       - path: _test\.go$
-        linters: [errcheck]
+        linters: [errcheck, gocyclo]
       - path: internal/transcriptpb/
-        linters: [errcheck, staticcheck, unused, govet]
+        linters: [errcheck, staticcheck, unused, govet, gocyclo]
 formatters:
   enable: [gofumpt, goimports]
   settings:
