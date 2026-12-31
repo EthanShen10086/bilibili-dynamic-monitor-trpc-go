@@ -33,7 +33,10 @@ func launchdManagerPID() (int, string, error) {
 }
 
 func serviceManagerLine() string {
-	pid, state, _ := launchdManagerPID()
+	pid, state, err := launchdManagerPID()
+	if err != nil {
+		return "launchd 任务：" + state
+	}
 	if state == "未加载" {
 		return "launchd 任务：未加载"
 	}

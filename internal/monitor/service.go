@@ -68,17 +68,10 @@ func prepare(root string) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
-	buvid, err := st.Meta("buvid3")
+	buvid, err := ensureBuvid(st)
 	if err != nil {
 		logClose(st.Close())
 		return nil, err
-	}
-	if buvid == "" {
-		buvid = fmt.Sprintf("%dinfoc", time.Now().UnixNano())
-		if err := st.SetMeta("buvid3", buvid); err != nil {
-			logClose(st.Close())
-			return nil, err
-		}
 	}
 	a := &app{
 		Config: cfg,
@@ -96,11 +89,28 @@ func prepare(root string) (*app, error) {
 		logClose(st.Close())
 		return nil, err
 	}
+	a.initState(cfg, st, n)
+	return a, nil
+}
+
+func ensureBuvid(st *store) (string, error) {
+	buvid, err := st.Meta("buvid3")
+	if err != nil || buvid != "" {
+		return buvid, err
+	}
+	buvid = fmt.Sprintf("%dinfoc", time.Now().UnixNano())
+	if err := st.SetMeta("buvid3", buvid); err != nil {
+		return "", err
+	}
+	return buvid, nil
+}
+
+func (a *app) initState(cfg Config, st *store, tracked int) {
 	a.state = Status{
 		UpdatedAt:   a.now(),
 		Mid:         cfg.Mid,
 		CardName:    cfg.Name(""),
-		Tracked:     n,
+		Tracked:     tracked,
 		Webhook:     cfg.Webhook != "",
 		ImageUpload: cfg.AppID != "" && cfg.AppSecret != "",
 		Interval:    int(cfg.Interval / time.Second),
@@ -125,7 +135,6 @@ func prepare(root string) (*app, error) {
 	}
 	applyLastVideoStatus(st, &a.state)
 	a.persistLocked()
-	return a, nil
 }
 
 func (a *app) Loop(ctx context.Context) error {
@@ -153,33 +162,66 @@ func (a *app) nextWait(err error, wait time.Duration) time.Duration {
 	return nextBackoffWait(a.Config.Interval, err, wait)
 }
 
+type pollHighlight struct {
+	author string
+	newest post
+	pinned string
+}
+
+func (h *pollHighlight) record(item, current post) {
+	if h.author == "" && current.Author != "" {
+		h.author = current.Author
+	}
+	if item.Pinned && h.pinned == "" {
+		h.pinned = firstNonEmpty(item.Summary, current.Summary)
+	}
+	if !item.Pinned && h.newest.ID == "" {
+		h.newest = current
+		if h.newest.Summary == "" {
+			h.newest.Summary = item.Summary
+		}
+	}
+}
+
+func (h *pollHighlight) fallbackNewest(items []post) {
+	if h.newest.ID != "" {
+		return
+	}
+	for _, item := range items {
+		if !item.Pinned {
+			h.newest = item
+			return
+		}
+	}
+}
+
+func (a *app) fetchList(ctx context.Context) ([]post, error) {
+	items, err := a.Source.List(ctx, a.Config.Mid)
+	if err != nil {
+		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(err)})
+		var be *biliError
+		if errors.As(err, &be) && be.Kind == "empty_feed" {
+			a.bumpEmptyListStreak()
+		}
+		return nil, err
+	}
+	a.clearEmptyListStreak()
+	Event(a.Config.Root, "list_ok", map[string]any{"count": len(items)})
+	return items, nil
+}
+
 func (a *app) Poll(ctx context.Context) error {
 	if err := a.keepOldOnce(); err != nil {
 		return err
 	}
-	items, listErr := a.Source.List(ctx, a.Config.Mid)
-	if listErr != nil {
-		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(listErr)})
-		var be *biliError
-		if errors.As(listErr, &be) && be.Kind == "empty_feed" {
-			a.bumpEmptyListStreak()
-		}
-	} else {
-		a.clearEmptyListStreak()
-		Event(a.Config.Root, "list_ok", map[string]any{"count": len(items)})
-	}
+	items, listErr := a.fetchList(ctx)
 	boot, err := a.Store.Meta("bootstrapped")
 	if err != nil {
 		return err
 	}
 	first := boot != "1"
-	var author string
-	var newest post
-	var pinned string
-	var pollErr error
-	if listErr != nil {
-		pollErr = listErr
-	}
+	var hi pollHighlight
+	pollErr := listErr
 	for i, item := range items {
 		current, err := a.syncOne(ctx, item, i, first)
 		if err != nil {
@@ -188,30 +230,9 @@ func (a *app) Poll(ctx context.Context) error {
 			}
 			continue
 		}
-		if author == "" && current.Author != "" {
-			author = current.Author
-		}
-		if item.Pinned && pinned == "" {
-			pinned = item.Summary
-			if pinned == "" {
-				pinned = current.Summary
-			}
-		}
-		if !item.Pinned && newest.ID == "" {
-			newest = current
-			if newest.Summary == "" {
-				newest.Summary = item.Summary
-			}
-		}
+		hi.record(item, current)
 	}
-	if newest.ID == "" {
-		for _, item := range items {
-			if !item.Pinned {
-				newest = item
-				break
-			}
-		}
-	}
+	hi.fallbackNewest(items)
 	if first && listErr == nil {
 		if err := a.Store.SetMeta("bootstrapped", "1"); err != nil {
 			return err
@@ -224,32 +245,33 @@ func (a *app) Poll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	a.state.Tracked = n
-	if listErr == nil {
-		newest = enrichPostFromStore(a.Store, newest)
-		a.state.Author = author
-		a.state.CardName = a.Config.Name(author)
-		a.state.LastOpus = newest.ID
-		a.state.LastText = newest.Summary
-		a.state.Pinned = pinned
-		a.state.LastListOK = a.now()
-		a.state.LastVideo = newest.Video
-		a.state.LastDuration = ""
-		if newest.Video {
-			a.state.LastDuration = videoDurationLabel(newest)
-		}
-		if a.state.LastText == "" {
-			a.state.LastText = newest.Text
-		}
-	} else {
-		applyLastVideoStatus(a.Store, &a.state)
-	}
-	a.mu.Unlock()
+	a.updatePollState(n, listErr == nil, hi)
 	if err := a.flush(ctx); err != nil {
 		return err
 	}
 	return pollErr
+}
+
+func (a *app) updatePollState(tracked int, listOK bool, hi pollHighlight) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.state.Tracked = tracked
+	if !listOK {
+		applyLastVideoStatus(a.Store, &a.state)
+		return
+	}
+	newest := enrichPostFromStore(a.Store, hi.newest)
+	a.state.Author = hi.author
+	a.state.CardName = a.Config.Name(hi.author)
+	a.state.LastOpus = newest.ID
+	a.state.LastText = firstNonEmpty(newest.Summary, newest.Text)
+	a.state.Pinned = hi.pinned
+	a.state.LastListOK = a.now()
+	a.state.LastVideo = newest.Video
+	a.state.LastDuration = ""
+	if newest.Video {
+		a.state.LastDuration = videoDurationLabel(newest)
+	}
 }
 
 func (a *app) bumpEmptyListStreak() {
@@ -307,90 +329,8 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		return post{}, err
 	}
 	if ok {
-		filled := false
-		syncNotifiedHash := false
-		if known.PubTS == 0 && item.PubTS > 0 {
-			known.PubTS = item.PubTS
-			if strings.TrimSpace(item.PubLabel) != "" {
-				known.PubLabel = item.PubLabel
-			}
-			filled = true
-			syncNotifiedHash = true
-		} else if known.PubTS > 0 && strings.TrimSpace(item.PubLabel) != "" && item.PubLabel != known.PubLabel {
-			known.PubLabel = item.PubLabel
-			filled = true
-		}
-		if item.Video {
-			if !known.Video {
-				known.Video = true
-				filled = true
-				syncNotifiedHash = true
-			}
-			if known.Bvid == "" {
-				if bvid := videoBVID(item); bvid != "" {
-					known.Bvid = bvid
-					filled = true
-				}
-			}
-			if known.Duration == 0 && item.Duration > 0 {
-				known.Duration = item.Duration
-				filled = true
-				syncNotifiedHash = true
-			}
-			if known.DurationText == "" && strings.TrimSpace(item.DurationText) != "" {
-				known.DurationText = strings.TrimSpace(item.DurationText)
-				filled = true
-			}
-		}
-		if known.Jump == "" && item.Jump != "" {
-			known.Jump = item.Jump
-			filled = true
-			syncNotifiedHash = true
-		}
-		if item.Video && item.Jump != "" && known.Jump != item.Jump && strings.Contains(item.Jump, "/video/") {
-			known.Jump = item.Jump
-			filled = true
-			syncNotifiedHash = true
-		}
-		if item.Charging && !known.Charging {
-			known.Charging = true
-			filled = true
-			syncNotifiedHash = true
-		}
-		if known.ChargingHint == "" && item.ChargingHint != "" {
-			known.ChargingHint = item.ChargingHint
-			filled = true
-		}
-		if known.Kind == "" && item.Kind != "" {
-			known.Kind = item.Kind
-			filled = true
-		}
-		// 附加卡片不参与 fingerprint：升级回填或预约人数变化都只静默更新，不发编辑通知。
-		if item.Additional != "" && known.Additional != item.Additional {
-			known.Additional = item.Additional
-			filled = true
-		}
-		if known.CommentID == "" && item.CommentID != "" {
-			known.CommentType = item.CommentType
-			known.CommentID = item.CommentID
-			filled = true
-		}
-		if merged := mergeImages(known.Images, item.Images); len(merged) != len(known.Images) {
-			known.Images = merged
-			filled = true
-			syncNotifiedHash = true
-		}
-		if filled {
-			newHash := fingerprint(known.post)
-			if newHash != known.Hash {
-				known.Hash = newHash
-				if syncNotifiedHash && known.NotifiedHash != "" {
-					known.NotifiedHash = newHash
-				}
-			}
-			if err := a.Store.Save(known); err != nil {
-				return post{}, err
-			}
+		if err := a.backfillKnown(&known, item); err != nil {
+			return post{}, err
 		}
 	}
 	refresh := index < a.Config.DetailRefreshCount && ok && a.now().Sub(known.DetailAt) >= a.Config.DetailRefreshEvery
@@ -403,18 +343,130 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 		return a.syncPin(ctx, known, first)
 	}
 	if item.Ready && (!ok || refresh || item.Summary != known.Summary) {
-		if err := a.pause(ctx); err != nil {
-			return post{}, err
-		}
-		if ok && item.CommentID == "" && known.CommentID != "" {
-			item.CommentType = known.CommentType
-			item.CommentID = known.CommentID
-		}
-		if err := a.fillPin(ctx, &item); err != nil {
-			return post{}, err
-		}
-		return a.storePost(item, known, ok, first, true)
+		return a.syncReadyItem(ctx, item, known, ok, first)
 	}
+	return a.syncDetailItem(ctx, item, known, ok, first)
+}
+
+func (a *app) backfillKnown(known *row, item post) error {
+	filled, syncNotifiedHash := backfillTimeAndVideo(known, item)
+	metaFilled, metaSync := backfillMetadata(known, item)
+	filled = filled || metaFilled
+	syncNotifiedHash = syncNotifiedHash || metaSync
+
+	fwdMigrated, fwdSync := migrateLegacyForwardPost(known, item)
+	filled = filled || fwdMigrated
+	syncNotifiedHash = syncNotifiedHash || fwdSync
+
+	// 旧转发动态已由 migrateLegacyForwardPost 归一配图；其他类型仍增量合并列表配图。
+	if !fwdMigrated {
+		if merged := mergeImages(known.Images, item.Images); len(merged) != len(known.Images) {
+			known.Images = merged
+			filled = true
+			syncNotifiedHash = true
+		}
+	}
+	if !filled {
+		return nil
+	}
+	newHash := fingerprint(known.post)
+	if newHash != known.Hash {
+		known.Hash = newHash
+		if syncNotifiedHash && known.NotifiedHash != "" {
+			known.NotifiedHash = newHash
+		}
+	}
+	return a.Store.Save(*known)
+}
+
+func backfillTimeAndVideo(known *row, item post) (filled, syncNotifiedHash bool) {
+	if known.PubTS == 0 && item.PubTS > 0 {
+		known.PubTS = item.PubTS
+		if strings.TrimSpace(item.PubLabel) != "" {
+			known.PubLabel = item.PubLabel
+		}
+		filled, syncNotifiedHash = true, true
+	} else if known.PubTS > 0 && strings.TrimSpace(item.PubLabel) != "" && item.PubLabel != known.PubLabel {
+		known.PubLabel = item.PubLabel
+		filled = true
+	}
+	if !item.Video {
+		return filled, syncNotifiedHash
+	}
+	if !known.Video {
+		known.Video = true
+		filled, syncNotifiedHash = true, true
+	}
+	if known.Bvid == "" {
+		if bvid := videoBVID(item); bvid != "" {
+			known.Bvid = bvid
+			filled = true
+		}
+	}
+	if known.Duration == 0 && item.Duration > 0 {
+		known.Duration = item.Duration
+		filled, syncNotifiedHash = true, true
+	}
+	if known.DurationText == "" && strings.TrimSpace(item.DurationText) != "" {
+		known.DurationText = strings.TrimSpace(item.DurationText)
+		filled = true
+	}
+	return filled, syncNotifiedHash
+}
+
+func backfillMetadata(known *row, item post) (filled, syncNotifiedHash bool) {
+	if known.Jump == "" && item.Jump != "" {
+		known.Jump = item.Jump
+		filled, syncNotifiedHash = true, true
+	}
+	if item.Video && item.Jump != "" && known.Jump != item.Jump && strings.Contains(item.Jump, "/video/") {
+		known.Jump = item.Jump
+		filled, syncNotifiedHash = true, true
+	}
+	if item.Charging && !known.Charging {
+		known.Charging = true
+		filled, syncNotifiedHash = true, true
+	}
+	if known.ChargingHint == "" && item.ChargingHint != "" {
+		known.ChargingHint = item.ChargingHint
+		filled = true
+	}
+	if known.Kind == "" && item.Kind != "" {
+		known.Kind = item.Kind
+		filled = true
+	}
+	// 附加卡片与原动态摘要不参与 fingerprint：升级回填或预约人数变化都只静默更新，不发编辑通知。
+	if item.Additional != "" && known.Additional != item.Additional {
+		known.Additional = item.Additional
+		filled = true
+	}
+	if known.Orig == "" && item.Orig != "" && item.Kind != postKindForward {
+		known.Orig = item.Orig
+		filled = true
+	}
+	if known.CommentID == "" && item.CommentID != "" {
+		known.CommentType = item.CommentType
+		known.CommentID = item.CommentID
+		filled = true
+	}
+	return filled, syncNotifiedHash
+}
+
+func (a *app) syncReadyItem(ctx context.Context, item post, known row, ok, first bool) (post, error) {
+	if err := a.pause(ctx); err != nil {
+		return post{}, err
+	}
+	if ok && item.CommentID == "" && known.CommentID != "" {
+		item.CommentType = known.CommentType
+		item.CommentID = known.CommentID
+	}
+	if err := a.fillPin(ctx, &item); err != nil {
+		return post{}, err
+	}
+	return a.storePost(item, known, ok, first, true)
+}
+
+func (a *app) syncDetailItem(ctx context.Context, item post, known row, ok, first bool) (post, error) {
 	if err := a.pause(ctx); err != nil {
 		return post{}, err
 	}
@@ -422,6 +474,14 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	if err != nil {
 		return post{}, err
 	}
+	mergeDetailWithList(&current, item)
+	if err := a.fillPin(ctx, &current); err != nil {
+		return post{}, err
+	}
+	return a.storePost(current, known, ok, first, true)
+}
+
+func mergeDetailWithList(current *post, item post) {
 	if item.Summary != "" {
 		current.Summary = item.Summary
 	}
@@ -435,28 +495,16 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 			current.Bvid = item.Bvid
 		}
 	}
-	if current.Bvid == "" {
-		current.Bvid = bvidFromLink(current.Jump)
-	}
-	if current.Bvid == "" {
-		current.Bvid = item.Bvid
-	}
+	current.Bvid = firstNonEmpty(current.Bvid, bvidFromLink(current.Jump), item.Bvid)
 	if item.Charging {
 		current.Charging = true
 	}
-	if current.ChargingHint == "" && item.ChargingHint != "" {
-		current.ChargingHint = item.ChargingHint
-	}
-	if current.Kind == "" && item.Kind != "" {
-		current.Kind = item.Kind
-	}
-	// 详情接口没有附加卡片时，保留列表接口解析出的附加卡片。
-	if current.Additional == "" && item.Additional != "" {
-		current.Additional = item.Additional
-	}
-	if current.Text == "" && item.Text != "" {
-		current.Text = item.Text
-	}
+	current.ChargingHint = firstNonEmpty(current.ChargingHint, item.ChargingHint)
+	current.Kind = firstNonEmpty(current.Kind, item.Kind)
+	// 详情接口没有附加卡片或原动态摘要时，保留列表接口解析出的值。
+	current.Additional = firstNonEmpty(current.Additional, item.Additional)
+	current.Orig = firstNonEmpty(current.Orig, item.Orig)
+	current.Text = firstNonEmpty(current.Text, item.Text)
 	if current.Summary == "" && current.Charging {
 		current.Summary = "【充电专属】"
 	}
@@ -470,10 +518,6 @@ func (a *app) syncOne(ctx context.Context, item post, index int, first bool) (po
 	if item.Jump != "" {
 		current.Jump = item.Jump
 	}
-	if err := a.fillPin(ctx, &current); err != nil {
-		return post{}, err
-	}
-	return a.storePost(current, known, ok, first, true)
 }
 
 func (a *app) syncPin(ctx context.Context, known row, first bool) (post, error) {
@@ -522,40 +566,53 @@ func (a *app) fillPin(ctx context.Context, current *post) error {
 
 func (a *app) storePost(current post, known row, existed, first, detailRefreshed bool) (post, error) {
 	now := a.now()
-	hash := fingerprint(current)
 	detailAt := now
 	if existed && !detailRefreshed {
 		detailAt = known.DetailAt
 	}
-	saved := row{post: current, Hash: hash, DetailAt: detailAt, PinChecked: now}
+	saved := row{post: current, Hash: fingerprint(current), DetailAt: detailAt, PinChecked: now}
 	if !existed {
-		agedPin := current.Pinned && current.PubTS > 0 && now.Unix()-current.PubTS > 48*3600
-		age := now.Unix() - current.PubTS
-		recent := current.PubTS > 0 && age >= 0 && age <= 24*3600
-		if (first && !recent) || agedPin {
-			saved.NotifiedHash = hash
-			saved.PinNotified = current.PinRPID
-			saved.Delivered = true
-			return current, a.Store.Save(saved)
-		}
-		if err := a.Store.Save(saved); err != nil {
-			return post{}, err
-		}
-		if err := a.enqueue("new", current, post{}); err != nil {
-			return post{}, err
-		}
-		if current.PinRPID != "" {
-			return current, a.enqueue("pin", current, post{})
-		}
-		return current, nil
+		return a.storeNewPost(saved, now, first)
 	}
+	return a.storeExistingPost(saved, known, first)
+}
+
+func (a *app) storeNewPost(saved row, now time.Time, first bool) (post, error) {
+	current := saved.post
+	agedPin := current.Pinned && current.PubTS > 0 && now.Unix()-current.PubTS > 48*3600
+	age := now.Unix() - current.PubTS
+	recent := current.PubTS > 0 && age >= 0 && age <= 24*3600
+	if (first && !recent) || agedPin {
+		saved.NotifiedHash = saved.Hash
+		saved.PinNotified = current.PinRPID
+		saved.Delivered = true
+		return current, a.Store.Save(saved)
+	}
+	if err := a.Store.Save(saved); err != nil {
+		return post{}, err
+	}
+	if err := a.enqueue("new", current, post{}); err != nil {
+		return post{}, err
+	}
+	if current.PinRPID != "" {
+		return current, a.enqueue("pin", current, post{})
+	}
+	return current, nil
+}
+
+func (a *app) storeExistingPost(saved, known row, first bool) (post, error) {
+	current := saved.post
 	saved.NotifiedHash = known.NotifiedHash
 	saved.PinNotified = known.PinNotified
 	saved.Delivered = known.Delivered
+	// 本次响应没有带附加卡片或原动态摘要时，不抹掉已记录的值。
 	if current.Additional == "" && known.Additional != "" {
-		// 本次响应没有带附加卡片时，不抹掉已记录的附加卡片。
 		current.Additional = known.Additional
 		saved.Additional = known.Additional
+	}
+	if current.Orig == "" && known.Orig != "" {
+		current.Orig = known.Orig
+		saved.Orig = known.Orig
 	}
 	textChanged := contentChanged(current, known.post)
 	pinChanged := current.PinRPID != "" && current.PinRPID != known.PinNotified

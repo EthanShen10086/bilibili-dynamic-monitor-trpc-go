@@ -25,6 +25,7 @@ type post struct {
 	ChargingHint string
 	Kind         string
 	Additional   string
+	Orig         string
 	Bvid         string
 	Duration     int
 	DurationText string
@@ -44,11 +45,7 @@ type post struct {
 func (p post) Link() string {
 	link := ""
 	if p.Jump != "" {
-		if strings.HasPrefix(p.Jump, "//") {
-			link = "https:" + p.Jump
-		} else {
-			link = p.Jump
-		}
+		link = normalizeJumpURL(p.Jump)
 	} else {
 		link = "https://www.bilibili.com/opus/" + p.ID
 	}
@@ -66,16 +63,24 @@ func (p post) When() string {
 	return time.Unix(p.PubTS, 0).In(loc).Format("2006-01-02 15:04")
 }
 
+type cardAction struct {
+	Label   string
+	URL     string
+	Primary bool
+}
+
 type card struct {
 	Template      string
 	Title         string
 	Body          string
+	Quote         string
 	Link          string
 	Images        []string
 	ImageGroups   []imageGroup
 	Footer        string
 	Button        string
 	Primary       bool
+	Actions       []cardAction
 	CompactImages bool
 }
 
@@ -84,10 +89,31 @@ func splitLead(text string) (lead, rest string) {
 	head, tail, ok := strings.Cut(text, "\n")
 	head = strings.TrimSpace(head)
 	tail = strings.TrimSpace(tail)
-	if ok && head != "" && tail != "" {
+	if ok && head != "" && tail != "" && isLeadTitle(head) {
 		return head, tail
 	}
 	return "", text
+}
+
+// isLeadTitle 判断首行是否像真正的短标题，避免把长首段或多句正文误加粗。
+func isLeadTitle(head string) bool {
+	runes := []rune(head)
+	n := len(runes)
+	if n == 0 || n > 45 {
+		return false
+	}
+	for i, r := range runes {
+		switch r {
+		case '。', '！', '？', '!', '?':
+			if i < n-1 {
+				return false
+			}
+		}
+	}
+	if runes[n-1] == '。' && n > 25 {
+		return false
+	}
+	return true
 }
 
 func formatLeadBody(text string) string {
@@ -140,14 +166,18 @@ func buildChargingBody(current post) string {
 	return strings.Join(parts, "\n\n")
 }
 
+func resolveAuthorName(displayName, author string) string {
+	if displayName != "" {
+		return displayName
+	}
+	if author != "" {
+		return author
+	}
+	return "博主"
+}
+
 func buildCard(displayName string, fresh bool, current, previous post) card {
-	name := displayName
-	if name == "" {
-		name = current.Author
-	}
-	if name == "" {
-		name = "博主"
-	}
+	name := resolveAuthorName(displayName, current.Author)
 	if current.Video && fresh {
 		return buildVideoCard(name, current)
 	}
@@ -159,47 +189,16 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 		c.Button = "阅读专栏"
 	}
 	if fresh {
-		switch {
-		case current.Charging:
-			c.Template = "orange"
-			c.Title = "⚡ " + name + " 发布了充电专属动态"
-			c.Body = buildChargingBody(current)
-		case current.Kind == postKindForward:
-			c.Template = "indigo"
-			c.Title = "🔁 " + name + " 转发了动态"
-			c.Body = formatLeadBody(current.Text)
-		case current.Kind == postKindArticle:
-			c.Template = "wathet"
-			c.Title = "📝 " + name + " 发布了新专栏"
-			c.Body = formatLeadBody(current.Text)
-		default:
-			c.Template = "green"
-			c.Title = "📢 " + name + " 发布了新动态"
-			c.Body = formatLeadBody(current.Text)
-		}
+		buildFreshCard(&c, name, current)
 	} else {
-		c.Template = "yellow"
-		if current.Charging {
-			c.Title = "✏️ " + name + " 编辑了充电专属动态"
-		} else {
-			c.Title = "✏️ " + name + " 编辑了动态"
-		}
-		oldLead, oldRest := splitLead(previous.Text)
-		newLead, newRest := splitLead(current.Text)
-		if oldLead != "" && oldLead == newLead {
-			c.Body = "**" + escapeLark(newLead) + "**\n\n" + renderDiff(diffText(oldRest, newRest))
-		} else {
-			c.Body = renderDiff(diffText(previous.Text, current.Text))
-		}
-		if current.Charging {
-			c.Body = "⚡ **【充电专属】**\n\n" + c.Body
-		}
+		buildEditCard(&c, name, current, previous)
 	}
+	applyForwardQuote(&c, current)
 	var imgDiff imageDiff
 	if !fresh {
 		imgDiff = diffImages(previous.Images, current.Images)
 	}
-	if strings.TrimSpace(c.Body) == "" && !imgDiff.Changed() {
+	if strings.TrimSpace(c.Body) == "" && strings.TrimSpace(c.Quote) == "" && !imgDiff.Changed() {
 		c.Body = "（无正文）"
 	}
 	if len([]rune(c.Body)) > 3500 {
@@ -209,13 +208,77 @@ func buildCard(displayName string, fresh bool, current, previous post) card {
 		applyEditImageDiff(&c, current, previous, imgDiff)
 	}
 	c.Body = withAdditional(c.Body, current)
+	applyCardFooter(&c, current, fresh)
+	return c
+}
+
+func buildFreshCard(c *card, name string, current post) {
+	switch {
+	case current.Charging:
+		c.Template = "orange"
+		c.Title = "⚡ " + name + " 发布了充电专属动态"
+		c.Body = buildChargingBody(current)
+	case current.Kind == postKindForward:
+		c.Template = "indigo"
+		c.Title = "🔁 " + name + " 转发了动态"
+		c.Body = formatLeadBody(current.Text)
+	case current.Kind == postKindArticle:
+		c.Template = "wathet"
+		c.Title = "📝 " + name + " 发布了新专栏"
+		c.Body = formatLeadBody(current.Text)
+	default:
+		c.Template = "green"
+		c.Title = "📢 " + name + " 发布了新动态"
+		c.Body = formatLeadBody(current.Text)
+	}
+}
+
+func buildEditCard(c *card, name string, current, previous post) {
+	c.Template = "yellow"
+	switch {
+	case current.Charging:
+		c.Title = "✏️ " + name + " 编辑了充电专属动态"
+	case current.Kind == postKindForward:
+		c.Title = "✏️ " + name + " 编辑了转发动态"
+	default:
+		c.Title = "✏️ " + name + " 编辑了动态"
+	}
+	oldLead, oldRest := splitLead(previous.Text)
+	newLead, newRest := splitLead(current.Text)
+	if oldLead != "" && oldLead == newLead {
+		c.Body = "**" + escapeLark(newLead) + "**\n\n" + renderDiff(diffText(oldRest, newRest))
+	} else {
+		c.Body = renderDiff(diffText(previous.Text, current.Text))
+	}
+	if current.Charging {
+		c.Body = "⚡ **【充电专属】**\n\n" + c.Body
+	}
+}
+
+func applyForwardQuote(c *card, current post) {
+	if current.Kind != postKindForward {
+		return
+	}
+	orig, ok := decodeOrig(current.Orig)
+	if !ok {
+		return
+	}
+	c.Quote = formatOrigQuote(orig)
+	if orig.Link != "" {
+		c.Actions = []cardAction{
+			{Label: c.Button, URL: c.Link, Primary: c.Primary},
+			{Label: "查看原动态", URL: orig.Link},
+		}
+	}
+}
+
+func applyCardFooter(c *card, current post, fresh bool) {
 	if when := current.When(); when != "" {
 		c.Footer = "🕐 " + escapeLark(when)
 	}
 	if strings.Contains(current.PubLabel, "编辑") && fresh {
 		c.Footer += "（看到时已经编辑过）"
 	}
-	return c
 }
 
 func buildVideoCard(name string, current post) card {
@@ -317,13 +380,7 @@ func two(n int) string {
 }
 
 func buildPinCard(displayName string, current post) card {
-	name := displayName
-	if name == "" {
-		name = current.Author
-	}
-	if name == "" {
-		name = "博主"
-	}
+	name := resolveAuthorName(displayName, current.Author)
 	when := ""
 	if current.PinAt > 0 {
 		when = time.Unix(current.PinAt, 0).In(time.FixedZone("Asia/Shanghai", 8*60*60)).Format("2006-01-02 15:04")

@@ -263,11 +263,11 @@ func TestChargingVideoForwardArticleAndLiveCards(t *testing.T) {
 		}
 	}]}}`)
 	fp, err := parseSpaceFeed(fwd)
-	if err != nil || len(fp) != 1 || fp[0].Kind != postKindForward || !fp[0].Ready || len(fp[0].Images) != 1 {
+	if err != nil || len(fp) != 1 || fp[0].Kind != postKindForward || !fp[0].Ready || len(fp[0].Images) != 0 || fp[0].Orig == "" {
 		t.Fatalf("forward parse: %v %+v", err, fp)
 	}
 	fc := buildCard("呆咪", true, fp[0], post{})
-	if fc.Template != "indigo" || fc.Title != "🔁 呆咪 转发了动态" || !fc.CompactImages || !strings.Contains(fc.Body, "这个数据很关键") || !strings.Contains(fc.Body, "转发自 @原博主：港股回购统计") {
+	if fc.Template != "indigo" || fc.Title != "🔁 呆咪 转发了动态" || !fc.CompactImages || !strings.Contains(fc.Body, "这个数据很关键") || !strings.Contains(fc.Quote, "港股回购统计") || len(fc.Actions) != 2 {
 		t.Fatalf("forward card: %+v", fc)
 	}
 
