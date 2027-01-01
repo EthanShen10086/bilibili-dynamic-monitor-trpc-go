@@ -1,3 +1,9 @@
+## [Unreleased] - 2027-01-01 (Commercial DLQ, NATS Auth/TLS & Coverage Floor)
+- Added `config.example.yaml` and verified test isolation from local uncommitted `config.yaml`.
+- Added Dead-Letter Queue (DLQ) self-service operations: CLI `dlq list [--limit N]` / `dlq replay [--key <event_key> | --all]` and Bearer-protected local HTTP endpoints `GET /admin/dlq` & `POST /admin/dlq/replay`.
+- Extended `MQConfig` and NATS JetStream client with optional `token` (`NATS_AUTH_TOKEN`) and `tls_ca_file` (`NATS_TLS_CA_FILE`) for cloud/multi-node TLS deployments.
+- Extracted feed DTO structs from `internal/monitor/bilibili_parse.go` into `internal/monitor/bilibili_types.go` and added CI business-package coverage floor (`>= 82.0%`) in `scripts/quality.py` and `Makefile`.
+
 ## [Unreleased]
 
 ### 新增与优化

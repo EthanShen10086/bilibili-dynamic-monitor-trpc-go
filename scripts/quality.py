@@ -62,11 +62,28 @@ def unit():
     run(["go", "test", "-race", "-timeout=2m", "./..."])
 
 
+def coverage():
+    profile = ROOT / ".cache/coverage.out"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    pkgs = ["./internal/monitor", "./internal/observability", "./internal/trpchost"]
+    run(["go", "test", "-coverprofile=" + str(profile), *pkgs])
+    out = subprocess.check_output(["go", "tool", "cover", "-func=" + str(profile)], cwd=ROOT, text=True)
+    total_line = [ln for ln in out.splitlines() if ln.startswith("total:")]
+    if not total_line:
+        raise RuntimeError("coverage: failed to parse go tool cover output")
+    pct = float(total_line[-1].split()[-1].rstrip("%"))
+    floor = float(os.environ.get("COVERAGE_FLOOR", "82.0"))
+    print(f"coverage: business packages = {pct:.1f}% (floor {floor:.1f}%)", flush=True)
+    if pct < floor:
+        raise RuntimeError(f"coverage {pct:.1f}% is below floor {floor:.1f}%")
+
+
 def verify():
     formatting()
     lint()
     smoke()
     unit()
+    coverage()
     run(["go", "mod", "tidy", "-diff"])
     run([tool("govulncheck"), "./..."])
     secrets()
@@ -78,7 +95,7 @@ def secrets(history=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["tools", "fmt", "fmt-check", "lint", "smoke", "test", "verify", "secrets", "secrets-history"])
+    parser.add_argument("action", choices=["tools", "fmt", "fmt-check", "lint", "smoke", "test", "coverage", "verify", "secrets", "secrets-history"])
     action = parser.parse_args().action
     actions = {
         "tools": install,
@@ -87,6 +104,7 @@ if __name__ == "__main__":
         "lint": lint,
         "smoke": smoke,
         "test": unit,
+        "coverage": coverage,
         "verify": verify,
         "secrets": secrets,
         "secrets-history": lambda: secrets(True),

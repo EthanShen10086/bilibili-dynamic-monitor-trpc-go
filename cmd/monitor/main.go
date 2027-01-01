@@ -55,6 +55,8 @@ func dispatch(ctx context.Context, root string, args []string) error {
 		}
 		fmt.Println(text)
 		return nil
+	case "dlq":
+		return monitor.RunDLQ(root, args[1:], os.Stdout)
 	case "service":
 		if len(args) < 2 {
 			return fmt.Errorf("用法: service install|start|stop|health")
