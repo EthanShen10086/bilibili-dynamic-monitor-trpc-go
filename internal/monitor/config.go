@@ -46,6 +46,8 @@ type MQConfig struct {
 	DLQSubject string
 	Durable    string
 	MaxDeliver int
+	Token      string
+	TLSCAFile  string
 }
 
 type fileConfig struct {
@@ -82,6 +84,8 @@ type fileConfig struct {
 		DLQSubject string `yaml:"dlq_subject"`
 		Durable    string `yaml:"durable"`
 		MaxDeliver int    `yaml:"max_deliver"`
+		Token      string `yaml:"token"`
+		TLSCAFile  string `yaml:"tls_ca_file"`
 	} `yaml:"mq"`
 }
 
@@ -165,6 +169,14 @@ func resolveMQConfig(f fileConfig) (MQConfig, error) {
 	if maxDeliver < 1 {
 		return MQConfig{}, fmt.Errorf("mq.max_deliver 不能小于 1")
 	}
+	token := strings.TrimSpace(f.MQ.Token)
+	if envToken := strings.TrimSpace(os.Getenv("NATS_AUTH_TOKEN")); envToken != "" {
+		token = envToken
+	}
+	tlsCA := strings.TrimSpace(f.MQ.TLSCAFile)
+	if envCA := strings.TrimSpace(os.Getenv("NATS_TLS_CA_FILE")); envCA != "" {
+		tlsCA = envCA
+	}
 	return MQConfig{
 		Enabled:    f.MQ.Enabled,
 		NatsURL:    defaultStr(natsURL, "nats://127.0.0.1:4222"),
@@ -173,6 +185,8 @@ func resolveMQConfig(f fileConfig) (MQConfig, error) {
 		DLQSubject: defaultStr(strings.TrimSpace(f.MQ.DLQSubject), "bili.dlq.dynamic"),
 		Durable:    defaultStr(strings.TrimSpace(f.MQ.Durable), "dynamic-feishu-deliverer"),
 		MaxDeliver: maxDeliver,
+		Token:      token,
+		TLSCAFile:  tlsCA,
 	}, nil
 }
 

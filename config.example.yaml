@@ -1,0 +1,38 @@
+bilibili:
+  # 目标 UP 主 UID
+  mid: 322005137
+  # 飞书卡片标题用的展示名；留空则使用 B 站昵称。
+  display_name: ""
+  interval_seconds: 60
+  # 列表摘要不变时，仍定期回读最新几条详情，用来发现后半段被编辑。
+  detail_refresh_count: 3
+  detail_refresh_seconds: 180
+  # 最近几条即使正文没变，也检查 UP 主置顶评论。
+  pin_check_count: 8
+  # 空库首次启动会补发最近一天的动态，更早的只记基线。需要再补时用命令 catchup。
+  catchup_since: ""
+  catchup_limit: 20
+notification:
+  mode: feishu_group
+  group:
+    webhook_env: FEISHU_WEBHOOK
+    secret_env: FEISHU_WEBHOOK_SECRET
+state:
+  sqlite: var/state.db
+# 可选。默认关闭；打开后新视频会通过 tRPC 提交到独立转写服务。
+transcript:
+  enabled: false
+  target: "ip://127.0.0.1:19049"
+  timeout_seconds: 15
+# 可选。默认关闭（走本地 SQLite WAL Outbox 直投）；开启后启用 SQLite Outbox -> NATS JetStream -> Durable Consumer / DLQ。
+mq:
+  enabled: false
+  nats_url: "nats://127.0.0.1:4222"
+  stream: "BILI_DYNAMIC"
+  subject: "bili.dynamic.events"
+  dlq_subject: "bili.dlq.dynamic"
+  durable: "dynamic-feishu-deliverer"
+  max_deliver: 5
+  # 云端/多机部署可选：建议通过环境变量 NATS_AUTH_TOKEN / NATS_TLS_CA_FILE 注入，避免明文落盘。
+  token: ""
+  tls_ca_file: ""

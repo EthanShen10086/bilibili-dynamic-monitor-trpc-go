@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -137,22 +138,7 @@ func (b *natsMQBridge) ensureConnection() (nats.JetStreamContext, error) {
 		return js, nil
 	}
 
-	opts := []nats.Option{
-		nats.Name("bilibili-dynamic-monitor"),
-		nats.Timeout(defaultMQConnectTimeout),
-		nats.MaxReconnects(-1),
-		nats.ReconnectWait(defaultMQReconnectDelay),
-		nats.DisconnectErrHandler(func(_ *nats.Conn, _ error) {
-			b.setConnected(false)
-		}),
-		nats.ReconnectHandler(func(_ *nats.Conn) {
-			b.setConnected(true)
-			b.app.signalOutbox()
-		}),
-		nats.ClosedHandler(func(_ *nats.Conn) {
-			b.setConnected(false)
-		}),
-	}
+	opts := buildNATSOptions(b.cfg, b.setConnected, b.app.signalOutbox)
 	conn, err := nats.Connect(b.cfg.NatsURL, opts...)
 	if err != nil {
 		return nil, err
@@ -462,4 +448,38 @@ func (a *app) recordMQDeadLetter(ev outboxEvent, attempts int, sendErr error) {
 		"reason":   safeLogReason(sendErr),
 	})
 	a.refreshOutboxMetrics()
+}
+
+func buildNATSOptions(cfg MQConfig, onConnected func(bool), onReconnect func()) []nats.Option {
+	opts := []nats.Option{
+		nats.Name("bilibili-dynamic-monitor"),
+		nats.Timeout(defaultMQConnectTimeout),
+		nats.MaxReconnects(-1),
+		nats.ReconnectWait(defaultMQReconnectDelay),
+		nats.DisconnectErrHandler(func(_ *nats.Conn, _ error) {
+			if onConnected != nil {
+				onConnected(false)
+			}
+		}),
+		nats.ReconnectHandler(func(_ *nats.Conn) {
+			if onConnected != nil {
+				onConnected(true)
+			}
+			if onReconnect != nil {
+				onReconnect()
+			}
+		}),
+		nats.ClosedHandler(func(_ *nats.Conn) {
+			if onConnected != nil {
+				onConnected(false)
+			}
+		}),
+	}
+	if token := strings.TrimSpace(cfg.Token); token != "" {
+		opts = append(opts, nats.Token(token))
+	}
+	if caFile := strings.TrimSpace(cfg.TLSCAFile); caFile != "" {
+		opts = append(opts, nats.RootCAs(caFile))
+	}
+	return opts
 }

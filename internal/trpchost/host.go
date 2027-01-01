@@ -5,10 +5,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,10 +86,85 @@ func HandlerWithMetrics(app *monitor.Runner, metrics http.Handler, token string)
 			write(w, http.StatusOK, "ok\n")
 		}
 	}
+	mux.HandleFunc("/admin/dlq", protect(handleAdminDLQ(app, write)))
+	mux.HandleFunc("/admin/dlq/replay", protect(handleAdminDLQReplay(app, write)))
 	mux.HandleFunc("/livez", probe(func(s monitor.Status, now time.Time) bool { return s.Live(now) }))
 	mux.HandleFunc("/readyz", probe(func(s monitor.Status, now time.Time) bool { return s.Ready(now) }))
 	mux.HandleFunc("/healthz", probe(func(s monitor.Status, now time.Time) bool { return s.Health(now) == nil }))
 	return mux
+}
+
+func handleAdminDLQ(app *monitor.Runner, write func(http.ResponseWriter, int, string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			write(w, http.StatusMethodNotAllowed, "")
+			return
+		}
+		limit := 0
+		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				write(w, http.StatusBadRequest, "invalid limit\n")
+				return
+			}
+			limit = n
+		}
+		items, err := app.ListDLQ(limit)
+		if err != nil {
+			write(w, http.StatusInternalServerError, monitor.RedactSecrets(err.Error())+"\n")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"count": len(items), "items": items})
+	}
+}
+
+func handleAdminDLQReplay(app *monitor.Runner, write func(http.ResponseWriter, int, string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			write(w, http.StatusMethodNotAllowed, "")
+			return
+		}
+		var req struct {
+			Key string `json:"key"`
+			All bool   `json:"all"`
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			write(w, http.StatusBadRequest, "invalid body\n")
+			return
+		}
+		if len(strings.TrimSpace(string(body))) == 0 || json.Unmarshal(body, &req) != nil {
+			write(w, http.StatusBadRequest, "invalid json\n")
+			return
+		}
+		if !req.All && strings.TrimSpace(req.Key) == "" {
+			write(w, http.StatusBadRequest, "key or all is required\n")
+			return
+		}
+		if req.All && strings.TrimSpace(req.Key) != "" {
+			write(w, http.StatusBadRequest, "key and all are mutually exclusive\n")
+			return
+		}
+		replayed, err := app.ReplayDLQ(req.Key, req.All)
+		if err != nil {
+			write(w, http.StatusInternalServerError, monitor.RedactSecrets(err.Error())+"\n")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"replayed": replayed})
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, payload any) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	if _, err := w.Write(b); err != nil {
+		return
+	}
 }
 
 func authorize(r *http.Request, token string) bool {

@@ -1,4 +1,4 @@
-.PHONY: tools fmt fmt-check lint test smoke verify hooks build linux probe install-hooks test-all
+.PHONY: tools fmt fmt-check lint test smoke coverage verify hooks build linux probe install-hooks test-all
 
 tools:
 	python3 scripts/quality.py tools
@@ -16,6 +16,8 @@ test:
 	python3 scripts/quality.py test
 smoke:
 	python3 scripts/quality.py smoke
+coverage:
+	python3 scripts/quality.py coverage
 verify:
 	python3 scripts/quality.py verify
 hooks:
