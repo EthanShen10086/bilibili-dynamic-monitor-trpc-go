@@ -13,6 +13,7 @@ import (
 const (
 	outboxStatusPending    = "pending"
 	outboxStatusDelivering = "delivering"
+	outboxStatusQueuedMQ   = "queued_mq"
 	outboxStatusDelivered  = "delivered"
 	outboxStatusDeadLetter = "dead_letter"
 
@@ -308,8 +309,36 @@ WHERE event_key = ?`, outboxStatusPending, attempts, nextRetry.Unix(), cleanErr,
 	return false, attempts, nextRetry, tx.Commit()
 }
 
+func (s *store) MarkOutboxQueuedMQ(eventKey string, now time.Time) error {
+	_, err := s.db.Exec(
+		`UPDATE outbox_events SET status = ?, last_error = '', updated_at = ? WHERE event_key = ? AND status = ?`,
+		outboxStatusQueuedMQ, now.Unix(), eventKey, outboxStatusDelivering,
+	)
+	return err
+}
+
+func (s *store) RequeueOutboxPending(eventKey, errMsg string, now time.Time, delay time.Duration) error {
+	if delay <= 0 {
+		delay = time.Second
+	}
+	nextRetry := now.Add(delay).Unix()
+	_, err := s.db.Exec(
+		`UPDATE outbox_events SET status = ?, next_retry_at = ?, last_error = ?, updated_at = ? WHERE event_key = ? AND status = ?`,
+		outboxStatusPending, nextRetry, safeLogString(errMsg), now.Unix(), eventKey, outboxStatusDelivering,
+	)
+	return err
+}
+
+func (s *store) MarkOutboxDeadLetter(eventKey string, attempts int, errMsg string, now time.Time) error {
+	_, err := s.db.Exec(
+		`UPDATE outbox_events SET status = ?, attempts = ?, last_error = ?, updated_at = ? WHERE event_key = ?`,
+		outboxStatusDeadLetter, attempts, safeLogString(errMsg), now.Unix(), eventKey,
+	)
+	return err
+}
+
 func (s *store) OutboxCounts() (pending, delivering, deadLetter int, err error) {
-	rows, err := s.db.Query(`SELECT status, COUNT(1) FROM outbox_events WHERE status IN ('pending', 'delivering', 'dead_letter') GROUP BY status`)
+	rows, err := s.db.Query(`SELECT status, COUNT(1) FROM outbox_events WHERE status IN ('pending', 'delivering', 'queued_mq', 'dead_letter') GROUP BY status`)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -323,8 +352,8 @@ func (s *store) OutboxCounts() (pending, delivering, deadLetter int, err error) 
 		switch st {
 		case outboxStatusPending:
 			pending = n
-		case outboxStatusDelivering:
-			delivering = n
+		case outboxStatusDelivering, outboxStatusQueuedMQ:
+			delivering += n
 		case outboxStatusDeadLetter:
 			deadLetter = n
 		}
@@ -540,10 +569,13 @@ func (a *app) deliverNextOutboxWithMode(ctx context.Context, ignoreRetryAfter bo
 	if err != nil || !ok {
 		return false, err
 	}
+	if a.mqBridge != nil {
+		return true, a.publishOutboxToMQ(ctx, ev)
+	}
 	return true, a.deliverOutboxEvent(ctx, ev)
 }
 
-func (a *app) deliverOutboxEvent(ctx context.Context, ev outboxEvent) error {
+func (a *app) sendOutboxCard(ctx context.Context, ev outboxEvent) error {
 	var note card
 	if ev.Kind == "pin" {
 		note = buildPinCard(a.Config.Name(ev.Current.Author), ev.Current)
@@ -552,10 +584,10 @@ func (a *app) deliverOutboxEvent(ctx context.Context, ev outboxEvent) error {
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, a.outboxSendTimeout())
 	defer cancel()
-	if err := a.Send.Send(sendCtx, note); err != nil {
-		a.recordOutboxFailure(ev, err)
-		return err
-	}
+	return a.Send.Send(sendCtx, note)
+}
+
+func (a *app) completeOutboxDelivery(ev outboxEvent) error {
 	Event(a.Config.Root, "send_ok", map[string]any{"opus_id": ev.Current.ID, "kind": ev.Kind})
 	if a.Metrics != nil {
 		a.Metrics.IncDelivery(ev.Kind, "delivered")
@@ -572,6 +604,14 @@ func (a *app) deliverOutboxEvent(ctx context.Context, ev outboxEvent) error {
 	}
 	a.refreshOutboxMetrics()
 	return nil
+}
+
+func (a *app) deliverOutboxEvent(ctx context.Context, ev outboxEvent) error {
+	if err := a.sendOutboxCard(ctx, ev); err != nil {
+		a.recordOutboxFailure(ev, err)
+		return err
+	}
+	return a.completeOutboxDelivery(ev)
 }
 
 func (a *app) recordOutboxFailure(ev outboxEvent, sendErr error) {

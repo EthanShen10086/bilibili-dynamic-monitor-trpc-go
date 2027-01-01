@@ -14,10 +14,12 @@ import (
 
 type sliMetricsSpy struct {
 	recordingMetrics
-	delivery  map[string]int
-	depth     map[string]int
-	blindSpot float64
-	polls     map[string]int
+	delivery    map[string]int
+	depth       map[string]int
+	blindSpot   float64
+	polls       map[string]int
+	mqConnected bool
+	mqMessages  map[string]int
 }
 
 func newSLIMetricsSpy() *sliMetricsSpy {
@@ -26,6 +28,7 @@ func newSLIMetricsSpy() *sliMetricsSpy {
 		delivery:         map[string]int{},
 		depth:            map[string]int{},
 		polls:            map[string]int{},
+		mqMessages:       map[string]int{},
 	}
 }
 
@@ -50,6 +53,18 @@ func (m *sliMetricsSpy) SetBlindSpotSeconds(sec float64) {
 func (m *sliMetricsSpy) IncPoll(source, outcome string) {
 	m.mu.Lock()
 	m.polls[source+":"+outcome]++
+	m.mu.Unlock()
+}
+
+func (m *sliMetricsSpy) SetMQConnected(connected bool) {
+	m.mu.Lock()
+	m.mqConnected = connected
+	m.mu.Unlock()
+}
+
+func (m *sliMetricsSpy) IncMQMessage(direction, status string) {
+	m.mu.Lock()
+	m.mqMessages[direction+":"+status]++
 	m.mu.Unlock()
 }
 

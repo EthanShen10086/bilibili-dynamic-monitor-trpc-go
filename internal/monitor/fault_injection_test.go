@@ -93,6 +93,8 @@ func (m *recordingMetrics) IncDelivery(_, _ string)        {}
 func (m *recordingMetrics) SetOutboxDepth(_ string, _ int) {}
 func (m *recordingMetrics) SetBlindSpotSeconds(_ float64)  {}
 func (m *recordingMetrics) IncPoll(_, _ string)            {}
+func (m *recordingMetrics) SetMQConnected(_ bool)          {}
+func (m *recordingMetrics) IncMQMessage(_, _ string)       {}
 
 func (m *recordingMetrics) IncImageCache(result string) {
 	m.mu.Lock()

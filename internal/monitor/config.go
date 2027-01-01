@@ -34,6 +34,18 @@ type Config struct {
 	TranscriptTarget   string
 	TranscriptTimeout  time.Duration
 	TranscriptToken    string
+	MQ                 MQConfig
+}
+
+// MQConfig configures optional NATS JetStream delivery on top of SQLite Outbox.
+type MQConfig struct {
+	Enabled    bool
+	NatsURL    string
+	Stream     string
+	Subject    string
+	DLQSubject string
+	Durable    string
+	MaxDeliver int
 }
 
 type fileConfig struct {
@@ -62,6 +74,15 @@ type fileConfig struct {
 		Target         string `yaml:"target"`
 		TimeoutSeconds int    `yaml:"timeout_seconds"`
 	} `yaml:"transcript"`
+	MQ struct {
+		Enabled    bool   `yaml:"enabled"`
+		NatsURL    string `yaml:"nats_url"`
+		Stream     string `yaml:"stream"`
+		Subject    string `yaml:"subject"`
+		DLQSubject string `yaml:"dlq_subject"`
+		Durable    string `yaml:"durable"`
+		MaxDeliver int    `yaml:"max_deliver"`
+	} `yaml:"mq"`
 }
 
 func checkEnvPerm(root string) error {
@@ -135,6 +156,26 @@ func parseCatchupSince(raw string) (time.Time, error) {
 	return since, nil
 }
 
+func resolveMQConfig(f fileConfig) (MQConfig, error) {
+	natsURL := strings.TrimSpace(f.MQ.NatsURL)
+	if envURL := strings.TrimSpace(os.Getenv("NATS_URL")); envURL != "" {
+		natsURL = envURL
+	}
+	maxDeliver := defaultInt(f.MQ.MaxDeliver, defaultOutboxMaxAttempts)
+	if maxDeliver < 1 {
+		return MQConfig{}, fmt.Errorf("mq.max_deliver 不能小于 1")
+	}
+	return MQConfig{
+		Enabled:    f.MQ.Enabled,
+		NatsURL:    defaultStr(natsURL, "nats://127.0.0.1:4222"),
+		Stream:     defaultStr(strings.TrimSpace(f.MQ.Stream), "BILI_DYNAMIC"),
+		Subject:    defaultStr(strings.TrimSpace(f.MQ.Subject), "bili.dynamic.events"),
+		DLQSubject: defaultStr(strings.TrimSpace(f.MQ.DLQSubject), "bili.dlq.dynamic"),
+		Durable:    defaultStr(strings.TrimSpace(f.MQ.Durable), "dynamic-feishu-deliverer"),
+		MaxDeliver: maxDeliver,
+	}, nil
+}
+
 func resolveTranscriptConfig(f fileConfig) (string, time.Duration, error) {
 	target := strings.TrimSpace(f.Transcript.Target)
 	if envTarget := strings.TrimSpace(os.Getenv("TRANSCRIPT_TARGET")); envTarget != "" {
@@ -189,6 +230,10 @@ func LoadConfig(root string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	mqCfg, err := resolveMQConfig(f)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		Root:               root,
 		Mid:                f.Bilibili.Mid,
@@ -213,6 +258,7 @@ func LoadConfig(root string) (Config, error) {
 		TranscriptTarget:   transcriptTarget,
 		TranscriptTimeout:  transcriptTimeout,
 		TranscriptToken:    strings.TrimSpace(os.Getenv("TRANSCRIPT_API_TOKEN")),
+		MQ:                 mqCfg,
 	}, nil
 }
 

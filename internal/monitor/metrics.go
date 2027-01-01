@@ -25,6 +25,8 @@ type Metrics interface {
 	SetOutboxDepth(state string, count int)
 	SetBlindSpotSeconds(seconds float64)
 	IncPoll(source, outcome string)
+	SetMQConnected(connected bool)
+	IncMQMessage(direction, status string)
 }
 
 func classifyPollOutcome(err error) string {

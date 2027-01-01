@@ -50,6 +50,9 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 	telemetry.SetBlindSpotSeconds(125)
 	telemetry.IncPoll("anonymous", "ok")
 	telemetry.IncPoll("anonymous", "empty_feed")
+	telemetry.SetMQConnected(true)
+	telemetry.IncMQMessage("publish", "ok")
+	telemetry.IncMQMessage("consume", "ok")
 
 	response := httptest.NewRecorder()
 	telemetry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -86,6 +89,9 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 		`dynamic_monitor_blind_spot_seconds 125`,
 		`dynamic_monitor_poll_total{outcome="ok",source="anonymous"} 1`,
 		`dynamic_monitor_poll_total{outcome="empty_feed",source="anonymous"} 1`,
+		`dynamic_monitor_mq_connected 1`,
+		`dynamic_monitor_mq_messages_total{direction="publish",status="ok"} 1`,
+		`dynamic_monitor_mq_messages_total{direction="consume",status="ok"} 1`,
 		`dynamic_monitor_process_rss_bytes`,
 		`dynamic_monitor_process_start_time_seconds`,
 	} {
