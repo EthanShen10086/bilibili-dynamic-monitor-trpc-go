@@ -42,6 +42,14 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 	telemetry.SetSessDataStatus(1)
 	telemetry.IncSessDataRefresh("ok")
 	telemetry.IncSessDataRefresh("skipped_missing_creds")
+	telemetry.IncDelivery("new", "delivered")
+	telemetry.IncDelivery("new", "retry")
+	telemetry.IncDelivery("new", "dead_letter")
+	telemetry.SetOutboxDepth("pending", 2)
+	telemetry.SetOutboxDepth("dead_letter", 1)
+	telemetry.SetBlindSpotSeconds(125)
+	telemetry.IncPoll("anonymous", "ok")
+	telemetry.IncPoll("anonymous", "empty_feed")
 
 	response := httptest.NewRecorder()
 	telemetry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -70,6 +78,14 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 		`dynamic_monitor_sessdata_status 1`,
 		`dynamic_monitor_sessdata_refresh_total{result="ok"} 1`,
 		`dynamic_monitor_sessdata_refresh_total{result="skipped_missing_creds"} 1`,
+		`dynamic_monitor_delivery_total{kind="new",status="delivered"} 1`,
+		`dynamic_monitor_delivery_total{kind="new",status="retry"} 1`,
+		`dynamic_monitor_delivery_total{kind="new",status="dead_letter"} 1`,
+		`dynamic_monitor_outbox_depth{state="pending"} 2`,
+		`dynamic_monitor_outbox_depth{state="dead_letter"} 1`,
+		`dynamic_monitor_blind_spot_seconds 125`,
+		`dynamic_monitor_poll_total{outcome="ok",source="anonymous"} 1`,
+		`dynamic_monitor_poll_total{outcome="empty_feed",source="anonymous"} 1`,
 		`dynamic_monitor_process_rss_bytes`,
 		`dynamic_monitor_process_start_time_seconds`,
 	} {

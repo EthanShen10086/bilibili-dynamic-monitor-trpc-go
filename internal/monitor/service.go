@@ -14,43 +14,55 @@ import (
 
 // Status is the process health snapshot served by tRPC-Go.
 type Status struct {
-	UpdatedAt       time.Time `json:"updated_at"`
-	Mid             int64     `json:"mid"`
-	Author          string    `json:"author"`
-	CardName        string    `json:"card_name"`
-	LastPoll        time.Time `json:"last_poll"`
-	LastListOK      time.Time `json:"last_list_ok"`
-	LastError       string    `json:"last_error"`
-	Tracked         int       `json:"tracked"`
-	Pending         int       `json:"pending"`
-	LastOpus        string    `json:"last_opus"`
-	LastText        string    `json:"last_text"`
-	Pinned          string    `json:"pinned"`
-	Webhook         bool      `json:"webhook_configured"`
-	ImageUpload     bool      `json:"image_upload_configured"`
-	Interval        int       `json:"interval_seconds"`
-	WaitSeconds     int       `json:"wait_seconds"`
-	NextPollAt      time.Time `json:"next_poll_at"`
-	PID             int       `json:"pid"`
-	Running         bool      `json:"running"`
-	LastVideo       bool      `json:"last_video"`
-	LastDuration    string    `json:"last_duration,omitempty"`
-	EmptyListStreak int       `json:"empty_list_streak,omitempty"`
-	EmptyListSince  time.Time `json:"empty_list_since,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at"`
+	Mid              int64     `json:"mid"`
+	Author           string    `json:"author"`
+	CardName         string    `json:"card_name"`
+	LastPoll         time.Time `json:"last_poll"`
+	LastListOK       time.Time `json:"last_list_ok"`
+	LastError        string    `json:"last_error"`
+	Tracked          int       `json:"tracked"`
+	Pending          int       `json:"pending"`
+	DeadLetter       int       `json:"dead_letter"`
+	BlindSpotSeconds float64   `json:"blind_spot_seconds"`
+	LastOpus         string    `json:"last_opus"`
+	LastText         string    `json:"last_text"`
+	Pinned           string    `json:"pinned"`
+	Webhook          bool      `json:"webhook_configured"`
+	ImageUpload      bool      `json:"image_upload_configured"`
+	Interval         int       `json:"interval_seconds"`
+	WaitSeconds      int       `json:"wait_seconds"`
+	NextPollAt       time.Time `json:"next_poll_at"`
+	PID              int       `json:"pid"`
+	Running          bool      `json:"running"`
+	LastVideo        bool      `json:"last_video"`
+	LastDuration     string    `json:"last_duration,omitempty"`
+	EmptyListStreak  int       `json:"empty_list_streak,omitempty"`
+	EmptyListSince   time.Time `json:"empty_list_since,omitempty"`
 }
 
 type app struct {
-	Config       Config
-	Store        *store
-	Source       source
-	AuthFallback *authFallbackManager
-	Send         sender
-	Transcript   transcriptSubmitter
-	Metrics      Metrics
-	Policy       *adaptivePolicy
-	Now          func() time.Time
-	RandFloat    func() float64
-	Delay        time.Duration
+	Config             Config
+	Store              *store
+	Source             source
+	AuthFallback       *authFallbackManager
+	Send               sender
+	Transcript         transcriptSubmitter
+	Metrics            Metrics
+	Policy             *adaptivePolicy
+	Now                func() time.Time
+	RandFloat          func() float64
+	Delay              time.Duration
+	AsyncDelivery      bool
+	OutboxMaxAttempts  int
+	OutboxBaseBackoff  time.Duration
+	OutboxMaxBackoff   time.Duration
+	OutboxSendTimeout  time.Duration
+	OutboxPollInterval time.Duration
+	PinTimeout         time.Duration
+
+	outboxMu   sync.Mutex
+	outboxWake chan struct{}
 
 	mu    sync.Mutex
 	state Status
@@ -240,6 +252,20 @@ func (a *app) randUnit() float64 {
 }
 
 func (a *app) Loop(ctx context.Context) error {
+	a.recoverOutboxOnStart()
+	a.AsyncDelivery = true
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.runOutboxWorker(workerCtx)
+	}()
+	defer func() {
+		stopWorker()
+		wg.Wait()
+	}()
+
 	baseWait := time.Duration(0)
 	sleepWait := time.Duration(0)
 	for {
@@ -302,6 +328,9 @@ func (h *pollHighlight) fallbackNewest(items []post) {
 func (a *app) fetchList(ctx context.Context) ([]post, error) {
 	items, err := a.Source.List(ctx, a.Config.Mid)
 	if err != nil {
+		if a.Metrics != nil {
+			a.Metrics.IncPoll("anonymous", classifyPollOutcome(err))
+		}
 		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(err)})
 		if isEmptyFeedError(err) {
 			streak := a.bumpEmptyListStreak()
@@ -314,6 +343,9 @@ func (a *app) fetchList(ctx context.Context) ([]post, error) {
 			a.recordFeedOutcome(true)
 		}
 		return nil, err
+	}
+	if a.Metrics != nil {
+		a.Metrics.IncPoll("anonymous", "ok")
 	}
 	a.clearEmptyListStreak()
 	a.recordFeedOutcome(false)
@@ -333,7 +365,19 @@ func (a *app) tryAuthFallback(ctx context.Context, emptyStreak int) ([]post, boo
 	}
 	items, outcome, err := a.AuthFallback.TryList(ctx, a.Config.Mid)
 	if err != nil || outcome != "ok" {
+		if a.Metrics != nil {
+			pollOutcome := classifyPollOutcome(err)
+			if outcome == "empty_feed" {
+				pollOutcome = "empty_feed"
+			} else if outcome == "risk_blocked" {
+				pollOutcome = "risk_control"
+			}
+			a.Metrics.IncPoll("auth_fallback", pollOutcome)
+		}
 		return nil, false
+	}
+	if a.Metrics != nil {
+		a.Metrics.IncPoll("auth_fallback", "ok")
 	}
 	return items, true
 }
@@ -377,7 +421,14 @@ func (a *app) Poll(ctx context.Context) error {
 	first := boot != "1"
 	var hi pollHighlight
 	pollErr := listErr
+	seen := make(map[string]struct{}, len(items))
 	for i, item := range items {
+		if item.ID != "" {
+			if _, dup := seen[item.ID]; dup {
+				continue
+			}
+			seen[item.ID] = struct{}{}
+		}
 		current, err := a.syncOne(ctx, item, i, first)
 		if err != nil {
 			if pollErr == nil {
@@ -617,7 +668,7 @@ func (a *app) syncReadyItem(ctx context.Context, item post, known row, ok, first
 		item.CommentID = known.CommentID
 	}
 	if err := a.fillPin(ctx, &item); err != nil {
-		return post{}, err
+		Event(a.Config.Root, "pin_degraded", map[string]any{"opus_id": item.ID, "reason": safeLogReason(err)})
 	}
 	return a.storePost(item, known, ok, first, true)
 }
@@ -632,7 +683,7 @@ func (a *app) syncDetailItem(ctx context.Context, item post, known row, ok, firs
 	}
 	mergeDetailWithList(&current, item)
 	if err := a.fillPin(ctx, &current); err != nil {
-		return post{}, err
+		Event(a.Config.Root, "pin_degraded", map[string]any{"opus_id": current.ID, "reason": safeLogReason(err)})
 	}
 	return a.storePost(current, known, ok, first, true)
 }
@@ -702,7 +753,9 @@ func (a *app) pause(ctx context.Context) error {
 }
 
 func (a *app) fillPin(ctx context.Context, current *post) error {
-	info, ok, err := a.Source.Pin(ctx, current.CommentType, current.CommentID)
+	pinCtx, cancel := context.WithTimeout(ctx, a.pinTimeout())
+	defer cancel()
+	info, ok, err := a.Source.Pin(pinCtx, current.CommentType, current.CommentID)
 	if err != nil {
 		return err
 	}
@@ -796,50 +849,20 @@ func (a *app) storeExistingPost(saved, known row, first bool) (post, error) {
 }
 
 func (a *app) flush(ctx context.Context) error {
-	jobs, err := a.Store.Jobs()
-	if err != nil {
-		return err
-	}
-	if len(jobs) == 0 {
+	if a.AsyncDelivery {
+		a.refreshOutboxMetrics()
+		a.signalOutbox()
 		return nil
 	}
-	if a.Config.Webhook == "" {
-		return fmt.Errorf("有 %d 条动态待发送，还没有配置飞书 Webhook", len(jobs))
-	}
-	for _, j := range jobs {
-		var note card
-		if j.Kind == "pin" {
-			note = buildPinCard(a.Config.Name(j.Current.Author), j.Current)
-		} else {
-			note = buildCard(a.Config.Name(j.Current.Author), j.Kind == "new", j.Current, j.Previous)
-		}
-		if err := a.Send.Send(ctx, note); err != nil {
-			Event(a.Config.Root, "send_failed", map[string]any{
-				"opus_id": j.Current.ID,
-				"kind":    j.Kind,
-				"reason":  safeLogReason(err),
-			})
-			return err
-		}
-		Event(a.Config.Root, "send_ok", map[string]any{"opus_id": j.Current.ID, "kind": j.Kind})
-		if a.Metrics != nil && j.Current.PubTS > 0 {
-			lag := a.now().Sub(time.Unix(j.Current.PubTS, 0))
-			if lag < 0 {
-				lag = 0
-			}
-			a.Metrics.ObservePublishToPush(normalizePostKind(j.Current), j.Kind, lag)
-		}
-		if err := a.Store.Ack(j.Current.ID, j.Kind, fingerprint(j.Current), j.Current.PinRPID); err != nil {
-			return err
-		}
-	}
-	return nil
+	return a.drainOutboxOnce(ctx)
 }
 
 func (a *app) enqueue(kind string, current, previous post) error {
-	if err := a.Store.Enqueue(kind, current, previous); err != nil {
+	if err := a.Store.EnqueueOutbox(kind, current, previous, a.now(), a.outboxMaxAttempts()); err != nil {
 		return err
 	}
+	a.refreshOutboxMetrics()
+	a.signalOutbox()
 	Event(a.Config.Root, "card_queued", map[string]any{"opus_id": current.ID, "kind": kind})
 	if kind == "new" {
 		a.maybeSubmitTranscript(current)
@@ -857,9 +880,19 @@ func (a *app) note(err error, wait time.Duration) {
 	a.state.Webhook = a.Config.Webhook != ""
 	a.state.ImageUpload = a.Config.AppID != "" && a.Config.AppSecret != ""
 	if a.Store != nil {
-		if n, pendingErr := a.Store.Pending(); pendingErr == nil {
-			a.state.Pending = n
+		if pending, delivering, deadLetter, cntErr := a.Store.OutboxCounts(); cntErr == nil {
+			a.state.Pending = pending + delivering
+			a.state.DeadLetter = deadLetter
 		}
+	}
+	if !a.state.LastListOK.IsZero() {
+		gap := now.Sub(a.state.LastListOK).Seconds()
+		if gap < 0 {
+			gap = 0
+		}
+		a.state.BlindSpotSeconds = gap
+	} else {
+		a.state.BlindSpotSeconds = 0
 	}
 	if wait <= 0 {
 		wait = a.Config.Interval
@@ -882,6 +915,9 @@ func (a *app) note(err error, wait time.Duration) {
 		} else {
 			a.Metrics.SetBiliRiskBackoff(0)
 		}
+		a.Metrics.SetOutboxDepth(outboxStatusPending, a.state.Pending)
+		a.Metrics.SetOutboxDepth(outboxStatusDeadLetter, a.state.DeadLetter)
+		a.Metrics.SetBlindSpotSeconds(a.state.BlindSpotSeconds)
 	}
 	a.persistLocked()
 }
@@ -910,6 +946,15 @@ func (a *app) snapshot() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := a.state
+	if !s.LastListOK.IsZero() {
+		gap := a.now().Sub(s.LastListOK).Seconds()
+		if gap < 0 {
+			gap = 0
+		}
+		s.BlindSpotSeconds = gap
+	} else {
+		s.BlindSpotSeconds = 0
+	}
 	redactStatus(&s)
 	return s
 }
