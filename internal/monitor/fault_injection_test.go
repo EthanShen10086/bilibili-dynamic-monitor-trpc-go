@@ -24,6 +24,8 @@ type recordingMetrics struct {
 	policyAdvisory       map[string]bool
 	feishuCalls          map[string]int
 	imageCache           map[string]int
+	authFallback         map[string]int
+	sessdataStatus       int
 }
 
 func newRecordingMetrics() *recordingMetrics {
@@ -33,6 +35,7 @@ func newRecordingMetrics() *recordingMetrics {
 		policyAdvisory: map[string]bool{},
 		feishuCalls:    map[string]int{},
 		imageCache:     map[string]int{},
+		authFallback:   map[string]int{},
 	}
 }
 
@@ -87,6 +90,18 @@ func (m *recordingMetrics) ObserveFeishu(op, outcome string, _ time.Duration) {
 func (m *recordingMetrics) IncImageCache(result string) {
 	m.mu.Lock()
 	m.imageCache[result]++
+	m.mu.Unlock()
+}
+
+func (m *recordingMetrics) IncAuthFallback(result string) {
+	m.mu.Lock()
+	m.authFallback[result]++
+	m.mu.Unlock()
+}
+
+func (m *recordingMetrics) SetSessDataStatus(status int) {
+	m.mu.Lock()
+	m.sessdataStatus = status
 	m.mu.Unlock()
 }
 

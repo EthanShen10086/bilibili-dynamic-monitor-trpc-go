@@ -104,6 +104,7 @@ type biliClient struct {
 	Buvid4           string
 	Sessdata         string
 	UserCookie       string
+	NoRiskRetry      bool
 	SessionCooldown  time.Duration
 	OnSessionPersist func(buvid3, buvid4 string)
 	OnSessionEvent   func(event string, details map[string]any)
@@ -158,7 +159,7 @@ func (c *biliClient) signed(ctx context.Context, raw string, params map[string]s
 		body, err := c.get(ctx, raw+"?"+query, referer)
 		if err != nil {
 			var be *biliError
-			if errors.As(err, &be) && (be.Code == -352 || be.Code == -http.StatusPreconditionFailed) {
+			if !c.NoRiskRetry && errors.As(err, &be) && (be.Code == -352 || be.Code == -http.StatusPreconditionFailed) {
 				c.onRiskEvent(ctx, strconv.Itoa(be.Code))
 				if be.Code == -352 && attempt == 0 {
 					last = err
@@ -277,6 +278,8 @@ func biliEndpoint(raw string) string {
 		return "opus_detail"
 	case strings.Contains(raw, "/x/v2/reply/main"):
 		return "reply_main"
+	case strings.Contains(raw, "/x/passport-login/web/cookie/info"):
+		return "cookie_info"
 	default:
 		return "other"
 	}
@@ -470,4 +473,23 @@ func (c *biliClient) Pin(ctx context.Context, commentType int, commentID string)
 		return pinInfo{}, false, err
 	}
 	return parsePinResponse(body)
+}
+
+// CheckCookieInfo performs a gentle read-only check of Bilibili's session
+// health and refresh recommendation without logging any cookie values.
+func (c *biliClient) CheckCookieInfo(ctx context.Context) (cookieInfoResult, error) {
+	body, err := c.do(ctx, "https://passport.bilibili.com/x/passport-login/web/cookie/info", "https://www.bilibili.com/", false)
+	if err != nil {
+		return cookieInfoResult{}, err
+	}
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Refresh bool `json:"refresh"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return cookieInfoResult{}, err
+	}
+	return cookieInfoResult{Code: resp.Code, Refresh: resp.Data.Refresh}, nil
 }

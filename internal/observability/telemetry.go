@@ -49,6 +49,8 @@ type Telemetry struct {
 	feishuReqs       *prometheus.CounterVec
 	feishuDur        *prometheus.HistogramVec
 	imageCache       *prometheus.CounterVec
+	authFallback     *prometheus.CounterVec
+	sessdataStatus   prometheus.Gauge
 	startTime        prometheus.Gauge
 
 	mu sync.Mutex
@@ -147,6 +149,14 @@ func (t *Telemetry) initBusinessMetrics() {
 		Name: "dynamic_monitor_image_cache_total",
 		Help: "Feishu image cache lookup results (mem_hit, db_hit, miss).",
 	}, []string{"result"})
+	t.authFallback = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_auth_fallback_total",
+		Help: "On-demand authenticated SESSDATA fallback outcomes.",
+	}, []string{"result"})
+	t.sessdataStatus = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_sessdata_status",
+		Help: "Bilibili SESSDATA status (0=unconfigured, 1=valid, 2=refresh_recommended, -1=expired_or_invalid, -2=circuit_open).",
+	})
 	t.Registry.MustRegister(
 		t.publishToPush,
 		t.pollDuration,
@@ -159,6 +169,8 @@ func (t *Telemetry) initBusinessMetrics() {
 		t.feishuReqs,
 		t.feishuDur,
 		t.imageCache,
+		t.authFallback,
+		t.sessdataStatus,
 	)
 }
 
@@ -203,6 +215,10 @@ func (t *Telemetry) preinitSeries() {
 	for _, r := range []string{"mem_hit", "db_hit", "miss"} {
 		t.imageCache.WithLabelValues(r)
 	}
+	for _, r := range []string{"ok", "empty_feed", "expired", "risk_blocked", "budget_skipped", "cooldown_skipped", "circuit_open"} {
+		t.authFallback.WithLabelValues(r)
+	}
+	t.sessdataStatus.Set(0)
 }
 
 // ObservePublishToPush records publish-to-Feishu delivery latency, clamping negative values to 0.
@@ -305,6 +321,22 @@ func (t *Telemetry) IncImageCache(result string) {
 		return
 	}
 	t.imageCache.WithLabelValues(result).Inc()
+}
+
+// IncAuthFallback records an on-demand authenticated fallback outcome.
+func (t *Telemetry) IncAuthFallback(result string) {
+	if t == nil {
+		return
+	}
+	t.authFallback.WithLabelValues(result).Inc()
+}
+
+// SetSessDataStatus updates the SESSDATA session health status gauge.
+func (t *Telemetry) SetSessDataStatus(status int) {
+	if t == nil {
+		return
+	}
+	t.sessdataStatus.Set(float64(status))
 }
 
 // Report updates gauges from a status snapshot. Secret-bearing fields are ignored.

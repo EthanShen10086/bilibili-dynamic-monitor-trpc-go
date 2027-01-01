@@ -37,6 +37,9 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 	telemetry.IncImageCache("mem_hit")
 	telemetry.IncImageCache("db_hit")
 	telemetry.IncImageCache("miss")
+	telemetry.IncAuthFallback("ok")
+	telemetry.IncAuthFallback("cooldown_skipped")
+	telemetry.SetSessDataStatus(1)
 
 	response := httptest.NewRecorder()
 	telemetry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -60,6 +63,9 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 		`dynamic_monitor_image_cache_total{result="mem_hit"} 1`,
 		`dynamic_monitor_image_cache_total{result="db_hit"} 1`,
 		`dynamic_monitor_image_cache_total{result="miss"} 1`,
+		`dynamic_monitor_auth_fallback_total{result="ok"} 1`,
+		`dynamic_monitor_auth_fallback_total{result="cooldown_skipped"} 1`,
+		`dynamic_monitor_sessdata_status 1`,
 		`dynamic_monitor_process_rss_bytes`,
 		`dynamic_monitor_process_start_time_seconds`,
 	} {

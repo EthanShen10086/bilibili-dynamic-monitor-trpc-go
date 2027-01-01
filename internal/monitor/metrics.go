@@ -14,6 +14,8 @@ type Metrics interface {
 	SetPolicyAdvisory(reason string, active bool)
 	ObserveFeishu(op, outcome string, d time.Duration)
 	IncImageCache(result string)
+	IncAuthFallback(result string)
+	SetSessDataStatus(status int)
 }
 
 func normalizePostKind(p post) string {
