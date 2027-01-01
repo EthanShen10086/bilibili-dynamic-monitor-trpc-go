@@ -226,6 +226,22 @@ LIMIT 1`, outboxStatusPending, cutoff).Scan(
 	return ev, true, nil
 }
 
+// IsOutboxDelivered reports whether eventKey has already been marked delivered in SQLite.
+func (s *store) IsOutboxDelivered(eventKey string) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(eventKey) == "" {
+		return false, nil
+	}
+	var status string
+	err := s.db.QueryRow(`SELECT status FROM outbox_events WHERE event_key = ?`, eventKey).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return status == outboxStatusDelivered, nil
+}
+
 func (s *store) MarkOutboxDelivered(ev outboxEvent, hash, pin string, now time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {

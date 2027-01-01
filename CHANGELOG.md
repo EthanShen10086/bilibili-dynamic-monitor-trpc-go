@@ -11,6 +11,16 @@
 
 ## [Unreleased]
 
+### 修复（NATS JetStream 持久化消费者防重放、数据库幂等兜底与测试隔离护栏）
+- **保留 JetStream 持久化消费位点（`internal/monitor/mq_nats.go`）**：
+  - 移除 `Close()` 与 `resetSub()` 中的 `sub.Unsubscribe()`，避免 `nats.go` 在重启或重连时删除服务端持久化消费者 `dynamic-feishu-deliverer` 及其 `ack_floor` 导致历史消息重放。
+  - 关闭连接前通过 `nc.FlushTimeout(2 * time.Second)` 刷出待确认 ACK，再关闭连接。
+- **SQLite Outbox 消费幂等兜底（`internal/monitor/outbox.go`、`internal/monitor/mq_nats.go`）**：
+  - 新增 `store.IsOutboxDelivered(eventKey)`，`handleMessage` 在投递飞书前先查库；已 `delivered` 的 `event_key` 直接 ACK 跳过（记录 `mq_duplicate_skipped` 与 `consume:dedup` 指标），真实新动态/编辑/置顶拥有唯一 `event_key`，100% 正常推送。
+- **测试隔离护栏与双侧回归测试（`internal/monitor/mq_nats.go`、`internal/monitor/mq_nats_test.go`）**：
+  - 新增 `checkTestLiveNATSGuard`，在 `go test` 环境下硬拒绝连接本机默认 `127.0.0.1/localhost:4222`。
+  - 新增 `TestSmoke_RestartDoesNotReplayDeliveredJetStreamEvents`、`TestSmoke_NewDynamicStillDeliversAfterRestart` 与 `TestGuard_RefusesDefaultLiveNATSInTests`。
+
 ### 新增与优化
 - **Outbox 端到端投递耗时直方图（`dynamic_monitor_outbox_delivery_duration_seconds`）**：
   - 新增 Prometheus Histogram `dynamic_monitor_outbox_delivery_duration_seconds{kind}`（桶位 `0.05..300s`），统计从 Outbox 事件创建（`created_at`）到最终飞书送达确认（`delivered` ACK）的端到端延迟，同时覆盖直连 SQLite Outbox Worker 与 NATS JetStream 持久化消费者链路（通过 `mqOutboxEnvelope.created_at` 透传）。
