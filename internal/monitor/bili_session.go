@@ -26,8 +26,9 @@ const (
 )
 
 var (
-	biliAPIOriginURL = &url.URL{Scheme: "https", Host: "api.bilibili.com", Path: "/"}
-	biliWebOriginURL = &url.URL{Scheme: "https", Host: "www.bilibili.com", Path: "/"}
+	biliAPIOriginURL      = &url.URL{Scheme: "https", Host: "api.bilibili.com", Path: "/"}
+	biliWebOriginURL      = &url.URL{Scheme: "https", Host: "www.bilibili.com", Path: "/"}
+	biliPassportOriginURL = &url.URL{Scheme: "https", Host: "passport.bilibili.com", Path: "/"}
 )
 
 func newCookieJar() http.CookieJar {
@@ -167,6 +168,7 @@ func (c *biliClient) syncJarCookies() {
 	}
 	c.HTTP.Jar.SetCookies(biliAPIOriginURL, list)
 	c.HTTP.Jar.SetCookies(biliWebOriginURL, list)
+	c.HTTP.Jar.SetCookies(biliPassportOriginURL, list)
 }
 
 func (c *biliClient) userCSRF() string {

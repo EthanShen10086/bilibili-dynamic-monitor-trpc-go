@@ -9,7 +9,7 @@
   - 主轮询、详情（`Detail`）和置顶（`Pin`）固定使用纯匿名 HTTP 客户端与独立 CookieJar，不携带 `SESSDATA`。
   - 配置 `BILIBILI_SESSDATA` 后，仅当匿名连续 `empty_feed`（`>= 2` 次）或距上次 `list_ok` `>= 150s` 时，才由完全隔离的登录态客户端触发**单次**按需兜底。
   - 账号安全护栏：最小冷却 `>= 180s`、滚动 60 分钟硬上限 `<= 12` 次；登录态请求禁发 `-352` 重试（`NoRiskRetry=true`），一旦遇到 `-101`（熔断 6h）或 `-352`/`-412`/`412`/`403`/`429`（熔断 1h）立即熔断切回匿名。
-- **登录态健康与续期探测（`internal/monitor/bilibili.go`、`internal/observability/telemetry.go`）**：
+- **登录态健康与续期探测（`internal/monitor/bilibili.go`、`internal/monitor/bili_session.go`、`internal/observability/telemetry.go`）**：
   - 启动时及每 12 小时低频只读探测 `passport.bilibili.com/x/passport-login/web/cookie/info`，新增指标 `dynamic_monitor_auth_fallback_total` 与 `dynamic_monitor_sessdata_status`。
 
 ### 修复与优化（停止指纹高频轮换 + Chrome uTLS 指纹模拟）
