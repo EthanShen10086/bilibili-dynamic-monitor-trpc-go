@@ -335,3 +335,341 @@ func TestEdge_NATSOutageFallbackAndRecovery(t *testing.T) {
 	t.Fatalf("recovery state: connected=%v pending=%d delivering/queued=%d dead=%d delivered=%d feishuCalls=%d",
 		bridge.Connected(), p, d, dl, len(deliv), deliveredCount.Load())
 }
+
+func TestSmoke_RestartDoesNotReplayDeliveredJetStreamEvents(t *testing.T) {
+	dir := t.TempDir()
+	port := freeTCPPort(t)
+	natsSrv, natsURL := startEmbeddedNATS(t, filepath.Join(dir, "js"), port)
+	defer natsSrv.Shutdown()
+
+	var feishuCalls atomic.Int32
+	feishuSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		feishuCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0}`))
+	}))
+	defer feishuSrv.Close()
+
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	mqCfg := MQConfig{
+		Enabled:    true,
+		NatsURL:    natsURL,
+		Stream:     "BILI_DYNAMIC",
+		Subject:    "bili.dynamic.events",
+		DLQSubject: "bili.dlq.dynamic",
+		Durable:    "dynamic-feishu-deliverer",
+		MaxDeliver: 5,
+	}
+	newTestApp := func() *app {
+		return &app{
+			Config: Config{
+				Root:        dir,
+				Mid:         322005137,
+				DisplayName: "呆咪",
+				Webhook:     feishuSrv.URL,
+				MQ:          mqCfg,
+			},
+			Store:              st,
+			Send:               feishu{Webhook: feishuSrv.URL},
+			Now:                time.Now,
+			AsyncDelivery:      true,
+			OutboxMaxAttempts:  5,
+			OutboxBaseBackoff:  30 * time.Millisecond,
+			OutboxMaxBackoff:   100 * time.Millisecond,
+			OutboxSendTimeout:  2 * time.Second,
+			OutboxPollInterval: 30 * time.Millisecond,
+		}
+	}
+
+	// Run #1: deliver dynamic p1 through JetStream.
+	a1 := newTestApp()
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	b1 := newNATSMQBridge(a1, mqCfg)
+	a1.mqBridge = b1
+	b1.Start(ctx1)
+	go a1.runOutboxWorker(ctx1)
+
+	waitCondition(t, 5*time.Second, "bridge 1 connected", func() bool { return b1.Connected() })
+
+	now := time.Now()
+	p1 := post{ID: "3001", Author: "呆咪", Text: "restart-no-replay", PubTS: now.Unix(), Ready: true}
+	if err := st.Save(row{post: p1, Hash: fingerprint(p1)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a1.enqueue("new", p1, post{}); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 5*time.Second, "p1 delivered once", func() bool {
+		ok, _ := st.IsOutboxDelivered(outboxEventKey("new", p1))
+		return ok && feishuCalls.Load() == 1
+	})
+
+	// Verify durable consumer exists and record its Created timestamp.
+	inspNC, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inspNC.Close()
+	inspJS, err := inspNC.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 3*time.Second, "consumer ack_floor caught up", func() bool {
+		ci, err := inspJS.ConsumerInfo(mqCfg.Stream, mqCfg.Durable)
+		return err == nil && ci.NumPending == 0 && ci.NumAckPending == 0
+	})
+	ciBefore, err := inspJS.ConsumerInfo(mqCfg.Stream, mqCfg.Durable)
+	if err != nil {
+		t.Fatalf("ConsumerInfo before restart: %v", err)
+	}
+
+	// Exercise resetSub() as well: must NOT delete the durable consumer.
+	b1.resetSub()
+	ciAfterReset, err := inspJS.ConsumerInfo(mqCfg.Stream, mqCfg.Durable)
+	if err != nil {
+		t.Fatalf("durable consumer deleted by resetSub: %v", err)
+	}
+	if !ciAfterReset.Created.Equal(ciBefore.Created) {
+		t.Fatalf("durable consumer recreated after resetSub: before=%v after=%v", ciBefore.Created, ciAfterReset.Created)
+	}
+
+	// Shut down run #1 (simulating service restart).
+	cancel1()
+	b1.Close()
+
+	// Durable consumer & ack_floor must survive Close().
+	ciAfterClose, err := inspJS.ConsumerInfo(mqCfg.Stream, mqCfg.Durable)
+	if err != nil {
+		t.Fatalf("durable consumer deleted by Close: %v", err)
+	}
+	if !ciAfterClose.Created.Equal(ciBefore.Created) {
+		t.Fatalf("durable consumer Created changed after Close: before=%v after=%v", ciBefore.Created, ciAfterClose.Created)
+	}
+	if ciAfterClose.NumPending != 0 {
+		t.Fatalf("expected NumPending=0 after Close, got %d", ciAfterClose.NumPending)
+	}
+
+	// Run #2: restart bridge against same JetStream + SQLite store.
+	a2 := newTestApp()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	b2 := newNATSMQBridge(a2, mqCfg)
+	a2.mqBridge = b2
+	b2.Start(ctx2)
+	defer func() {
+		cancel2()
+		b2.Close()
+	}()
+	go a2.runOutboxWorker(ctx2)
+
+	waitCondition(t, 5*time.Second, "bridge 2 connected", func() bool { return b2.Connected() })
+	time.Sleep(300 * time.Millisecond)
+	if got := feishuCalls.Load(); got != 1 {
+		t.Fatalf("expected zero replay after restart (feishuCalls=1), got %d", got)
+	}
+
+	// Defense-in-depth DB idempotency check: publish a brand-new NATS MsgId carrying
+	// the already-delivered EventKey; consumer must ACK and skip without re-posting.
+	dupPayload, err := json.Marshal(mqOutboxEnvelope{
+		EventKey:  outboxEventKey("new", p1),
+		OpusID:    p1.ID,
+		Kind:      "new",
+		Current:   p1,
+		CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inspJS.Publish(mqCfg.Subject, dupPayload, nats.MsgId("forced-replay-"+p1.ID)); err != nil {
+		t.Fatalf("publish forced replay: %v", err)
+	}
+	waitCondition(t, 3*time.Second, "forced replay consumed and acked", func() bool {
+		ci, err := inspJS.ConsumerInfo(mqCfg.Stream, mqCfg.Durable)
+		return err == nil && ci.NumPending == 0 && ci.NumAckPending == 0
+	})
+	if got := feishuCalls.Load(); got != 1 {
+		t.Fatalf("expected DB idempotency guard to suppress forced replay (feishuCalls=1), got %d", got)
+	}
+}
+
+func TestSmoke_NewDynamicStillDeliversAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	port := freeTCPPort(t)
+	natsSrv, natsURL := startEmbeddedNATS(t, filepath.Join(dir, "js"), port)
+	defer natsSrv.Shutdown()
+
+	var p1Calls, p2Calls atomic.Int32
+	feishuSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := json.Marshal(body)
+		text := string(raw)
+		switch {
+		case strings.Contains(text, "before-restart-dyn"):
+			p1Calls.Add(1)
+		case strings.Contains(text, "after-restart-dyn"):
+			p2Calls.Add(1)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0}`))
+	}))
+	defer feishuSrv.Close()
+
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	mqCfg := MQConfig{
+		Enabled:    true,
+		NatsURL:    natsURL,
+		Stream:     "BILI_DYNAMIC",
+		Subject:    "bili.dynamic.events",
+		DLQSubject: "bili.dlq.dynamic",
+		Durable:    "dynamic-feishu-deliverer",
+		MaxDeliver: 5,
+	}
+	newTestApp := func() *app {
+		return &app{
+			Config: Config{
+				Root:        dir,
+				Mid:         322005137,
+				DisplayName: "呆咪",
+				Webhook:     feishuSrv.URL,
+				MQ:          mqCfg,
+			},
+			Store:              st,
+			Send:               feishu{Webhook: feishuSrv.URL},
+			Now:                time.Now,
+			AsyncDelivery:      true,
+			OutboxMaxAttempts:  5,
+			OutboxBaseBackoff:  30 * time.Millisecond,
+			OutboxMaxBackoff:   100 * time.Millisecond,
+			OutboxSendTimeout:  2 * time.Second,
+			OutboxPollInterval: 30 * time.Millisecond,
+		}
+	}
+
+	now := time.Now()
+	a1 := newTestApp()
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	b1 := newNATSMQBridge(a1, mqCfg)
+	a1.mqBridge = b1
+	b1.Start(ctx1)
+	go a1.runOutboxWorker(ctx1)
+
+	waitCondition(t, 5*time.Second, "bridge 1 connected", func() bool { return b1.Connected() })
+
+	p1 := post{ID: "3101", Author: "呆咪", Text: "before-restart-dyn", PubTS: now.Unix(), Ready: true}
+	if err := st.Save(row{post: p1, Hash: fingerprint(p1)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a1.enqueue("new", p1, post{}); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 5*time.Second, "p1 delivered", func() bool { return p1Calls.Load() == 1 })
+
+	inspNC, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inspNC.Close()
+	inspJS, err := inspNC.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 3*time.Second, "p1 acked in jetstream", func() bool {
+		ci, err := inspJS.ConsumerInfo(mqCfg.Stream, mqCfg.Durable)
+		return err == nil && ci.NumPending == 0 && ci.NumAckPending == 0
+	})
+	ciBefore, err := inspJS.ConsumerInfo(mqCfg.Stream, mqCfg.Durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancel1()
+	b1.Close()
+
+	// Restart bridge #2 and publish a genuinely new dynamic p2.
+	a2 := newTestApp()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	b2 := newNATSMQBridge(a2, mqCfg)
+	a2.mqBridge = b2
+	b2.Start(ctx2)
+	defer func() {
+		cancel2()
+		b2.Close()
+	}()
+	go a2.runOutboxWorker(ctx2)
+
+	waitCondition(t, 5*time.Second, "bridge 2 connected", func() bool { return b2.Connected() })
+
+	p2 := post{ID: "3102", Author: "呆咪", Text: "after-restart-dyn", PubTS: now.Add(time.Second).Unix(), Ready: true}
+	if err := st.Save(row{post: p2, Hash: fingerprint(p2)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a2.enqueue("new", p2, post{}); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 5*time.Second, "p2 delivered after restart", func() bool {
+		ok, _ := st.IsOutboxDelivered(outboxEventKey("new", p2))
+		return ok && p2Calls.Load() == 1
+	})
+
+	if p1Calls.Load() != 1 || p2Calls.Load() != 1 {
+		t.Fatalf("expected p1=1 and p2=1, got p1=%d p2=%d", p1Calls.Load(), p2Calls.Load())
+	}
+	ciAfter, err := inspJS.ConsumerInfo(mqCfg.Stream, mqCfg.Durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ciAfter.Created.Equal(ciBefore.Created) {
+		t.Fatalf("durable consumer Created changed across restart: before=%v after=%v", ciBefore.Created, ciAfter.Created)
+	}
+}
+
+func TestGuard_RefusesDefaultLiveNATSInTests(t *testing.T) {
+	blocked := []string{
+		"",
+		"127.0.0.1:4222",
+		"nats://127.0.0.1:4222",
+		"nats://localhost:4222",
+		"nats://[::1]:4222",
+		"nats://127.0.0.1",
+		"tls://localhost:4222",
+	}
+	for _, raw := range blocked {
+		if !isDefaultLiveNATSURL(raw) {
+			t.Errorf("expected isDefaultLiveNATSURL(%q) == true", raw)
+		}
+		if err := checkTestLiveNATSGuard(raw); err == nil {
+			t.Errorf("expected checkTestLiveNATSGuard(%q) to fail during go test", raw)
+		}
+	}
+
+	allowed := []string{
+		"nats://127.0.0.1:14222",
+		"nats://localhost:5222",
+		"nats://nats.internal:4222",
+		"nats://10.0.0.5:4222",
+	}
+	for _, raw := range allowed {
+		if isDefaultLiveNATSURL(raw) {
+			t.Errorf("expected isDefaultLiveNATSURL(%q) == false", raw)
+		}
+		if err := checkTestLiveNATSGuard(raw); err != nil {
+			t.Errorf("expected checkTestLiveNATSGuard(%q) to allow, got: %v", raw, err)
+		}
+	}
+
+	a := &app{Config: Config{Root: t.TempDir()}}
+	b := newNATSMQBridge(a, MQConfig{Enabled: true, NatsURL: "nats://127.0.0.1:4222"})
+	if _, err := b.ensureConnection(); err == nil || !strings.Contains(err.Error(), "refusing to connect") {
+		t.Fatalf("expected ensureConnection to refuse default live NATS URL, got err=%v", err)
+	}
+}

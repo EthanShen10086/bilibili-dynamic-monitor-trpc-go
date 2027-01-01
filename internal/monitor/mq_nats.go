@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -75,22 +78,60 @@ func (b *natsMQBridge) Start(parent context.Context) {
 	}()
 }
 
+func isDefaultLiveNATSURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	if !strings.Contains(s, "://") {
+		s = "nats://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		port = "4222"
+	}
+	if port != "4222" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func checkTestLiveNATSGuard(raw string) error {
+	if testing.Testing() && isDefaultLiveNATSURL(raw) {
+		return fmt.Errorf("refusing to connect to default live NATS URL %q during go test; use an ephemeral embedded test server port", raw)
+	}
+	return nil
+}
+
 func (b *natsMQBridge) Close() {
 	if b.cancel != nil {
 		b.cancel()
 	}
 	b.wg.Wait()
 	b.mu.Lock()
-	sub := b.sub
 	nc := b.nc
 	b.sub = nil
 	b.js = nil
 	b.nc = nil
 	b.mu.Unlock()
-	if sub != nil {
-		logClose(sub.Unsubscribe())
-	}
+	// Do NOT call sub.Unsubscribe() on a JetStream durable consumer: in nats.go,
+	// Unsubscribe deletes the durable consumer and its ack_floor on the server,
+	// causing the next startup to recreate the consumer with DeliverAll and replay
+	// historical messages. Flushing pending ACKs and closing nc after the fetch
+	// loop stops preserves the durable consumer and its ack_floor across restarts.
 	if nc != nil {
+		if err := nc.FlushTimeout(2 * time.Second); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
+			Event(b.app.Config.Root, "mq_flush_failed", map[string]any{"reason": safeLogReason(err)})
+		}
 		nc.Close()
 	}
 	b.setConnected(false)
@@ -138,6 +179,9 @@ func (b *natsMQBridge) ensureConnection() (nats.JetStreamContext, error) {
 		return js, nil
 	}
 
+	if err := checkTestLiveNATSGuard(b.cfg.NatsURL); err != nil {
+		return nil, err
+	}
 	opts := buildNATSOptions(b.cfg, b.setConnected, b.app.signalOutbox)
 	conn, err := nats.Connect(b.cfg.NatsURL, opts...)
 	if err != nil {
@@ -241,13 +285,11 @@ func (b *natsMQBridge) consumeUntilError(ctx context.Context) {
 }
 
 func (b *natsMQBridge) resetSub() {
+	// Drop only the local subscription handle so ensureSubscription re-binds to the
+	// existing durable consumer without deleting it or resetting its ack_floor.
 	b.mu.Lock()
-	sub := b.sub
 	b.sub = nil
 	b.mu.Unlock()
-	if sub != nil {
-		logClose(sub.Unsubscribe())
-	}
 }
 
 func (b *natsMQBridge) Publish(ctx context.Context, ev outboxEvent) error {
@@ -324,6 +366,27 @@ func (b *natsMQBridge) handleMessage(ctx context.Context, msg *nats.Msg) {
 		Current:   env.Current,
 		Previous:  env.Previous,
 		CreatedAt: env.CreatedAt,
+	}
+	if b.app.Store != nil {
+		delivered, err := b.app.Store.IsOutboxDelivered(ev.EventKey)
+		if err != nil {
+			logClose(msg.NakWithDelay(b.app.outboxBaseBackoff()))
+			b.app.incMQMessage("consume", "retry")
+			return
+		}
+		if delivered {
+			Event(b.app.Config.Root, "mq_duplicate_skipped", map[string]any{
+				"event_key": ev.EventKey,
+				"opus_id":   ev.OpusID,
+				"kind":      ev.Kind,
+			})
+			if err := msg.Ack(); err != nil {
+				b.app.incMQMessage("consume", "error")
+				return
+			}
+			b.app.incMQMessage("consume", "dedup")
+			return
+		}
 	}
 	if err := b.app.sendOutboxCard(ctx, ev); err != nil {
 		b.handleDeliveryError(ctx, msg, ev, err)
