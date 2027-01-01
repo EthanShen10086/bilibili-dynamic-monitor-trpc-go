@@ -1,3 +1,8 @@
+## [Unreleased] - 2027-01-01 (Business Coverage >= 88% & 88% CI Floor)
+- Raised business-package test coverage (`internal/monitor`, `internal/observability`, `internal/trpchost`) from 82.3% to >= 88.8% with real behavioural tests: tRPC host `Run` lifecycle start/graceful shutdown and instance-lock rejection, admin DLQ store-failure 500s, client-disconnect writes, nil/negative-value telemetry guards, Bilibili pinned-comment and cookie-info client branches, outbox error paths on a closed store, Feishu delivery/image failure branches, cookie-refresh atomic `.env` writes, backfill of missing list metadata, forward-origin labels/links, log rotation defaults, and `Loop` with an embedded in-process JetStream server stopping on cancel.
+- All new tests use `t.TempDir()`, mock HTTP servers, a dead local proxy and embedded `nats-server` (`Port: -1`); none touch live Bilibili, Feishu, NATS, `.env` or the local `config.yaml`.
+- Raised the CI business-package coverage floor in `scripts/quality.py` from `82.0%` to `88.0%`.
+
 ## [Unreleased] - 2027-01-01 (Commercial DLQ, NATS Auth/TLS & Coverage Floor)
 - Added `config.example.yaml` and verified test isolation from local uncommitted `config.yaml`.
 - Added Dead-Letter Queue (DLQ) self-service operations: CLI `dlq list [--limit N]` / `dlq replay [--key <event_key> | --all]` and Bearer-protected local HTTP endpoints `GET /admin/dlq` & `POST /admin/dlq/replay`.
