@@ -94,7 +94,11 @@ func extractOrigText(orig *feedOrigItem) (title, body string) {
 	if major.Live != nil {
 		liveDesc = strings.TrimSpace(major.Live.DescFirst)
 	}
-	body = firstNonEmpty(major.Opus.Summary.Text, orig.Modules.Dynamic.Desc.Text, archiveDesc, major.Article.Desc, liveDesc)
+	noneTips := ""
+	if major.None != nil {
+		noneTips = strings.TrimSpace(major.None.Tips)
+	}
+	body = firstNonEmpty(major.Opus.Summary.Text, orig.Modules.Dynamic.Desc.Text, archiveDesc, major.Article.Desc, liveDesc, noneTips)
 	return title, body
 }
 

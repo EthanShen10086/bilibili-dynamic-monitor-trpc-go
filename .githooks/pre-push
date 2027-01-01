@@ -122,8 +122,18 @@ if ! CGO_ENABLED=0 go vet ./...; then
   status=1
 fi
 
+if ! CGO_ENABLED=0 go test -count=1 -run "^TestSmoke_" ./...; then
+  echo "[pre-push] 主干冒烟测试 (TestSmoke_) 失败" >&2
+  status=1
+fi
+
 if ! CGO_ENABLED=0 go test -count=1 ./...; then
   echo "[pre-push] go test 失败" >&2
+  status=1
+fi
+
+if ! CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/monitor; then
+  echo "[pre-push] darwin/arm64 构建失败" >&2
   status=1
 fi
 
