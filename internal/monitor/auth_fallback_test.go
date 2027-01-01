@@ -308,6 +308,20 @@ func TestAuthFallback_CookieJarIsolationAndZeroSecretLeak(t *testing.T) {
 	if !foundAuth {
 		t.Fatal("authenticated jar missing SESSDATA cookie")
 	}
+	foundPassport := false
+	for _, ck := range auth.HTTP.Jar.Cookies(biliPassportOriginURL) {
+		if ck.Name == "SESSDATA" {
+			foundPassport = true
+		}
+	}
+	if !foundPassport {
+		t.Fatal("authenticated jar missing SESSDATA cookie for passport.bilibili.com")
+	}
+	for _, ck := range anon.HTTP.Jar.Cookies(biliPassportOriginURL) {
+		if ck.Name == "SESSDATA" || strings.Contains(ck.Value, secret) {
+			t.Fatalf("anonymous passport jar leaked SESSDATA cookie: %s", ck.Name)
+		}
+	}
 
 	// Verify error/event redaction never writes SESSDATA value to events.log.
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
