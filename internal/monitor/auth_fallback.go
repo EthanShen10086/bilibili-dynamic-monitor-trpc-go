@@ -27,8 +27,9 @@ const (
 )
 
 type cookieInfoResult struct {
-	Code    int
-	Refresh bool
+	Code      int
+	Refresh   bool
+	Timestamp int64
 }
 
 type cookieInfoChecker func(ctx context.Context) (cookieInfoResult, error)
@@ -36,6 +37,7 @@ type cookieInfoChecker func(ctx context.Context) (cookieInfoResult, error)
 type authFallbackManager struct {
 	auth        source
 	checkCookie cookieInfoChecker
+	refresher   cookieRefresherIface
 	nowFn       func() time.Time
 	onEvent     func(event string, details map[string]any)
 
@@ -128,12 +130,30 @@ func (m *authFallbackManager) setStatusLocked(status int) {
 	}
 }
 
+func (m *authFallbackManager) SetRefresher(r cookieRefresherIface) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.refresher = r
+	m.mu.Unlock()
+}
+
 func (m *authFallbackManager) incResult(result string) {
 	m.mu.Lock()
 	met := m.metrics
 	m.mu.Unlock()
 	if met != nil {
 		met.IncAuthFallback(result)
+	}
+}
+
+func (m *authFallbackManager) incRefresh(result string) {
+	m.mu.Lock()
+	met := m.metrics
+	m.mu.Unlock()
+	if met != nil {
+		met.IncSessDataRefresh(result)
 	}
 }
 
@@ -289,10 +309,10 @@ func (m *authFallbackManager) MaybeCheckHealth(ctx context.Context) {
 		m.emit("sessdata_health_check_failed", map[string]any{"reason": safeLogReason(err)})
 		return
 	}
-	m.applyCookieInfo(info)
+	m.applyCookieInfo(ctx, info)
 }
 
-func (m *authFallbackManager) applyCookieInfo(info cookieInfoResult) {
+func (m *authFallbackManager) applyCookieInfo(ctx context.Context, info cookieInfoResult) {
 	switch {
 	case info.Code == -101:
 		m.tripCircuit(m.expiredCircuitDuration, "cookie_info_expired", SessDataStatusExpired)
@@ -301,11 +321,15 @@ func (m *authFallbackManager) applyCookieInfo(info cookieInfoResult) {
 	case info.Code == 0 && info.Refresh:
 		m.mu.Lock()
 		m.setStatusLocked(SessDataStatusRefreshRecommended)
+		refresher := m.refresher
 		m.mu.Unlock()
 		m.emit("sessdata_health_checked", map[string]any{
 			"status":              SessDataStatusRefreshRecommended,
 			"refresh_recommended": true,
 		})
+		if refresher != nil {
+			m.tryAutoRefresh(ctx, refresher, info.Timestamp)
+		}
 	case info.Code == 0:
 		m.mu.Lock()
 		m.setStatusLocked(SessDataStatusValid)
@@ -318,6 +342,22 @@ func (m *authFallbackManager) applyCookieInfo(info cookieInfoResult) {
 		m.emit("sessdata_health_checked", map[string]any{
 			"code": info.Code,
 		})
+	}
+}
+
+func (m *authFallbackManager) tryAutoRefresh(ctx context.Context, refresher cookieRefresherIface, timestampMs int64) {
+	outcome, err := refresher.Refresh(ctx, timestampMs)
+	if outcome != "" {
+		m.incRefresh(outcome)
+	}
+	if outcome == "ok" {
+		m.mu.Lock()
+		m.setStatusLocked(SessDataStatusValid)
+		m.mu.Unlock()
+		return
+	}
+	if err != nil && isAuthExpiredError(err) {
+		m.tripCircuit(m.expiredCircuitDuration, "cookie_refresh_expired", SessDataStatusExpired)
 	}
 }
 

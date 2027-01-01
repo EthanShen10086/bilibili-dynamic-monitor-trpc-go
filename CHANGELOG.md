@@ -1,3 +1,12 @@
+## [Unreleased]
+
+### 新增与优化
+- **B 站 Cookie 全自动续期与内存热重载引擎**：
+  - 纯 Go 标准库（零外部依赖）实现 B 站官方 4 步 Web Cookie 续期流程：RSA-OAEP SHA-256 `CorrespondPath` → `correspond/1/<path>` 提取 `refresh_csrf` → `cookie/refresh` 轮换 `SESSDATA`/`bili_jct`/`refresh_token` → `confirm/refresh` 注销旧令牌。
+  - 仅在每 12 小时只读 `cookie/info` 返回 `refresh: true` 时按需触发，内置 ≥12 小时冷却与失败熔断；仅配置 `BILIBILI_SESSDATA` 时自动优雅降级为只读健康探测并记录 `dynamic_monitor_sessdata_refresh_total{result="skipped_missing_creds"}`。
+  - 续期成功后通过同目录 `0600` 临时文件 + `os.Rename` 原子回写 `.env`（完整保留注释与其他配置项），支持可选 `BILIBILI_SYNC_ENV_PATH` 同步写入 `BILIBILI_SESSDATA`，并线程安全热重载隔离登录态 `CookieJar`（无需重启服务）。
+  - 新增 Prometheus 指标 `dynamic_monitor_sessdata_refresh_total{result="ok|skipped_missing_creds|failed|circuit_open"}` 与敏感字段脱敏覆盖（`refresh_csrf`/`ac_time_value`）。
+
 # 更新日志
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式。每次功能、修复或行为变更合入 `master` 时请在此记录。

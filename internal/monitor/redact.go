@@ -10,7 +10,7 @@ import (
 // value is acceptable, leaking a credential is not.
 var (
 	redactWebhookURL = regexp.MustCompile(`(?i)https?://[^\s"']*(?:feishu\.cn|larksuite\.com)/[^\s"']*hook/[^\s"'&,;]+`)
-	redactCookieKV   = regexp.MustCompile(`(?i)\b(SESSDATA|bili_jct|DedeUserID(?:__ckMd5)?|buvid3|buvid4|bili_ticket|csrf)\s*=\s*[^;\s,"'&]+`)
+	redactCookieKV   = regexp.MustCompile(`(?i)\b(SESSDATA|bili_jct|DedeUserID(?:__ckMd5)?|buvid3|buvid4|bili_ticket|csrf|refresh_csrf|ac_time_value)\s*=\s*[^;\s,"'&]+`)
 	redactBearer     = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{4,}`)
 	redactSecretKV   = regexp.MustCompile(`(?i)(["']?\b(?:cookie|authorization|app[_-]?secret|api[_-]?key|access[_-]?key(?:[_-]?(?:id|secret))?|secret[_-]?key|webhook[_-]?secret|client[_-]?secret|[a-z0-9_]*token|[a-z0-9_]*secret|password|passwd)\b["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}]+)`)
 	redactTokenShape = regexp.MustCompile(`\b(?:ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,})`)
@@ -104,7 +104,7 @@ func sanitizeDecoded(v any) any {
 
 func sensitiveKey(k string) bool {
 	k = strings.ToLower(k)
-	for _, needle := range []string{"secret", "token", "cookie", "password", "passwd", "authorization", "sessdata", "bili_jct", "api_key", "apikey", "webhook"} {
+	for _, needle := range []string{"secret", "token", "cookie", "password", "passwd", "authorization", "sessdata", "bili_jct", "refresh_csrf", "ac_time_value", "api_key", "apikey", "webhook"} {
 		if strings.Contains(k, needle) {
 			return true
 		}

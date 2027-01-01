@@ -103,7 +103,9 @@ type biliClient struct {
 	Buvid            string
 	Buvid4           string
 	Sessdata         string
+	BiliJCT          string
 	UserCookie       string
+	extraJarOrigins  []*url.URL
 	NoRiskRetry      bool
 	SessionCooldown  time.Duration
 	OnSessionPersist func(buvid3, buvid4 string)
@@ -280,6 +282,12 @@ func biliEndpoint(raw string) string {
 		return "reply_main"
 	case strings.Contains(raw, "/x/passport-login/web/cookie/info"):
 		return "cookie_info"
+	case strings.Contains(raw, "/correspond/1/"):
+		return "cookie_correspond"
+	case strings.Contains(raw, "/x/passport-login/web/cookie/refresh"):
+		return "cookie_refresh"
+	case strings.Contains(raw, "/x/passport-login/web/confirm/refresh"):
+		return "cookie_confirm_refresh"
 	default:
 		return "other"
 	}
@@ -314,6 +322,57 @@ func (c *biliClient) incRisk(endpoint, code string) {
 
 func (c *biliClient) do(ctx context.Context, raw, referer string, checkCode bool) ([]byte, error) {
 	return c.doMethod(ctx, http.MethodGet, raw, referer, checkCode)
+}
+
+func (c *biliClient) doFormPost(ctx context.Context, raw, referer string, form url.Values) ([]byte, []*http.Cookie, error) {
+	endpoint := biliEndpoint(raw)
+	start := c.now()
+	encoded := form.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, raw, strings.NewReader(encoded))
+	if err != nil {
+		return nil, nil, err
+	}
+	c.applyBrowserHeaders(req, referer)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := c.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		c.observeAPI(endpoint, "network_error", start)
+		return nil, nil, &biliError{Code: -1, Text: err.Error(), Retry: true}
+	}
+	defer closeBody(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		c.observeAPI(endpoint, "network_error", start)
+		return nil, nil, &biliError{Code: -1, Text: err.Error(), Retry: true}
+	}
+	if err := c.checkHTTP(endpoint, resp.StatusCode, start); err != nil {
+		return nil, nil, err
+	}
+	c.observeAPI(endpoint, "ok", start)
+	return body, resp.Cookies(), nil
+}
+
+func (c *biliClient) applyBrowserHeaders(req *http.Request, referer string) {
+	req.Header.Set("User-Agent", chromeUserAgent)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	req.Header.Set("Origin", originForReferer(referer))
+	req.Header.Set("Referer", referer)
+	req.Header.Set("Sec-Ch-Ua", chromeSecChUA)
+	req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
+	req.Header.Set("Sec-Ch-Ua-Platform", `"macOS"`)
+	req.Header.Set("Sec-Fetch-Site", "same-site")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	if c.HTTP != nil && c.HTTP.Jar != nil {
+		c.syncJarCookies()
+	} else if cookie := c.cookieHeader(); cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
 }
 
 func (c *biliClient) doMethod(ctx context.Context, method, raw, referer string, checkCode bool) ([]byte, error) {
@@ -485,11 +544,12 @@ func (c *biliClient) CheckCookieInfo(ctx context.Context) (cookieInfoResult, err
 	var resp struct {
 		Code int `json:"code"`
 		Data struct {
-			Refresh bool `json:"refresh"`
+			Refresh   bool  `json:"refresh"`
+			Timestamp int64 `json:"timestamp"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return cookieInfoResult{}, err
 	}
-	return cookieInfoResult{Code: resp.Code, Refresh: resp.Data.Refresh}, nil
+	return cookieInfoResult{Code: resp.Code, Refresh: resp.Data.Refresh, Timestamp: resp.Data.Timestamp}, nil
 }
