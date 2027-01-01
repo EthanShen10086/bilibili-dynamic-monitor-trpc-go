@@ -22,6 +22,7 @@ type Metrics interface {
 	SetSessDataStatus(status int)
 	IncSessDataRefresh(result string)
 	IncDelivery(kind, status string)
+	ObserveOutboxDeliveryDuration(kind string, d time.Duration)
 	SetOutboxDepth(state string, count int)
 	SetBlindSpotSeconds(seconds float64)
 	IncPoll(source, outcome string)

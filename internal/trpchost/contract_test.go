@@ -40,6 +40,7 @@ func TestContract_HTTPStatusHealthAndMetricsEndpoints(t *testing.T) {
 	tel := observability.New()
 	tel.Report(runner.Snapshot())
 	tel.IncDelivery("new", "delivered")
+	tel.ObserveOutboxDeliveryDuration("new", 150*time.Millisecond)
 	tel.IncPoll("anonymous", "ok")
 
 	handler := HandlerWithMetrics(runner, tel.Handler(), "contract-secret-token")
@@ -100,6 +101,7 @@ func TestContract_HTTPStatusHealthAndMetricsEndpoints(t *testing.T) {
 	body := mrec.Body.String()
 	for _, metric := range []string{
 		"dynamic_monitor_delivery_total",
+		"dynamic_monitor_outbox_delivery_duration_seconds",
 		"dynamic_monitor_outbox_depth",
 		"dynamic_monitor_blind_spot_seconds",
 		"dynamic_monitor_poll_total",

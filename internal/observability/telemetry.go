@@ -38,27 +38,28 @@ type Telemetry struct {
 	lastPoll prometheus.Gauge
 	lastOK   prometheus.Gauge
 
-	publishToPush    *prometheus.HistogramVec
-	pollDuration     prometheus.Histogram
-	biliRequests     *prometheus.CounterVec
-	biliDuration     *prometheus.HistogramVec
-	biliRisk         *prometheus.CounterVec
-	biliBackoff      prometheus.Gauge
-	adaptiveInterval prometheus.Gauge
-	policyAdvisory   *prometheus.GaugeVec
-	feishuReqs       *prometheus.CounterVec
-	feishuDur        *prometheus.HistogramVec
-	imageCache       *prometheus.CounterVec
-	authFallback     *prometheus.CounterVec
-	sessdataStatus   prometheus.Gauge
-	sessdataRefresh  *prometheus.CounterVec
-	deliveryTotal    *prometheus.CounterVec
-	outboxDepth      *prometheus.GaugeVec
-	blindSpotSeconds prometheus.Gauge
-	pollTotal        *prometheus.CounterVec
-	mqConnected      prometheus.Gauge
-	mqMessages       *prometheus.CounterVec
-	startTime        prometheus.Gauge
+	publishToPush          *prometheus.HistogramVec
+	pollDuration           prometheus.Histogram
+	biliRequests           *prometheus.CounterVec
+	biliDuration           *prometheus.HistogramVec
+	biliRisk               *prometheus.CounterVec
+	biliBackoff            prometheus.Gauge
+	adaptiveInterval       prometheus.Gauge
+	policyAdvisory         *prometheus.GaugeVec
+	feishuReqs             *prometheus.CounterVec
+	feishuDur              *prometheus.HistogramVec
+	imageCache             *prometheus.CounterVec
+	authFallback           *prometheus.CounterVec
+	sessdataStatus         prometheus.Gauge
+	sessdataRefresh        *prometheus.CounterVec
+	deliveryTotal          *prometheus.CounterVec
+	outboxDeliveryDuration *prometheus.HistogramVec
+	outboxDepth            *prometheus.GaugeVec
+	blindSpotSeconds       prometheus.Gauge
+	pollTotal              *prometheus.CounterVec
+	mqConnected            prometheus.Gauge
+	mqMessages             *prometheus.CounterVec
+	startTime              prometheus.Gauge
 
 	mu sync.Mutex
 }
@@ -172,6 +173,11 @@ func (t *Telemetry) initBusinessMetrics() {
 		Name: "dynamic_monitor_delivery_total",
 		Help: "Total outbox delivery outcomes by event kind and status (delivered, retry, dead_letter, failed).",
 	}, []string{"kind", "status"})
+	t.outboxDeliveryDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "dynamic_monitor_outbox_delivery_duration_seconds",
+		Help:    "End-to-end delivery duration from outbox creation to final delivered ACK.",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300},
+	}, []string{"kind"})
 	t.outboxDepth = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "dynamic_monitor_outbox_depth",
 		Help: "Current number of events in the SQLite WAL outbox by state (pending, dead_letter).",
@@ -208,6 +214,7 @@ func (t *Telemetry) initBusinessMetrics() {
 		t.sessdataStatus,
 		t.sessdataRefresh,
 		t.deliveryTotal,
+		t.outboxDeliveryDuration,
 		t.outboxDepth,
 		t.blindSpotSeconds,
 		t.pollTotal,
@@ -265,6 +272,7 @@ func (t *Telemetry) preinitSeries() {
 	}
 	t.sessdataStatus.Set(0)
 	for _, kind := range []string{"new", "edit", "pin"} {
+		t.outboxDeliveryDuration.WithLabelValues(kind)
 		for _, st := range []string{"delivered", "retry", "dead_letter", "failed"} {
 			t.deliveryTotal.WithLabelValues(kind, st)
 		}
@@ -422,6 +430,17 @@ func (t *Telemetry) IncDelivery(kind, status string) {
 		return
 	}
 	t.deliveryTotal.WithLabelValues(kind, status).Inc()
+}
+
+// ObserveOutboxDeliveryDuration records end-to-end delivery duration from outbox creation to delivered ACK.
+func (t *Telemetry) ObserveOutboxDeliveryDuration(kind string, d time.Duration) {
+	if t == nil {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	t.outboxDeliveryDuration.WithLabelValues(kind).Observe(d.Seconds())
 }
 
 // SetOutboxDepth sets the current outbox queue depth for a state (pending, dead_letter).

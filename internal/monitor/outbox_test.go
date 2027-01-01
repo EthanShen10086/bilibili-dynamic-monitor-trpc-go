@@ -15,6 +15,7 @@ import (
 type sliMetricsSpy struct {
 	recordingMetrics
 	delivery    map[string]int
+	outboxDur   map[string][]time.Duration
 	depth       map[string]int
 	blindSpot   float64
 	polls       map[string]int
@@ -26,6 +27,7 @@ func newSLIMetricsSpy() *sliMetricsSpy {
 	return &sliMetricsSpy{
 		recordingMetrics: *newRecordingMetrics(),
 		delivery:         map[string]int{},
+		outboxDur:        map[string][]time.Duration{},
 		depth:            map[string]int{},
 		polls:            map[string]int{},
 		mqMessages:       map[string]int{},
@@ -35,6 +37,12 @@ func newSLIMetricsSpy() *sliMetricsSpy {
 func (m *sliMetricsSpy) IncDelivery(kind, status string) {
 	m.mu.Lock()
 	m.delivery[kind+":"+status]++
+	m.mu.Unlock()
+}
+
+func (m *sliMetricsSpy) ObserveOutboxDeliveryDuration(kind string, d time.Duration) {
+	m.mu.Lock()
+	m.outboxDur[kind] = append(m.outboxDur[kind], d)
 	m.mu.Unlock()
 }
 
@@ -322,5 +330,52 @@ func TestOutboxLegacyTableMigration(t *testing.T) {
 	var legacyCount int
 	if err := st2.db.QueryRow(`SELECT COUNT(1) FROM outbox`).Scan(&legacyCount); err != nil || legacyCount != 0 {
 		t.Fatalf("expected legacy outbox drained, got %d err=%v", legacyCount, err)
+	}
+}
+
+func TestOutboxDeliveryDurationObserved(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	feishuSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0}`))
+	}))
+	defer feishuSrv.Close()
+
+	createdAt := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	nowVal := createdAt
+	spy := newSLIMetricsSpy()
+	a := &app{
+		Config:  Config{Root: dir, Mid: 322005137, DisplayName: "呆咪", Webhook: feishuSrv.URL},
+		Store:   st,
+		Send:    feishu{Webhook: feishuSrv.URL},
+		Metrics: spy,
+		Now:     func() time.Time { return nowVal },
+	}
+	p := post{ID: "9501", Author: "呆咪", Text: "latency check", PubTS: createdAt.Unix(), Ready: true}
+	if err := st.Save(row{post: p, Hash: fingerprint(p)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.enqueue("new", p, post{}); err != nil {
+		t.Fatal(err)
+	}
+	ev, ok, err := st.ClaimNextOutbox(nowVal)
+	if err != nil || !ok {
+		t.Fatalf("claim outbox: ok=%v err=%v", ok, err)
+	}
+	nowVal = createdAt.Add(3 * time.Second)
+	if err := a.deliverOutboxEvent(context.Background(), ev); err != nil {
+		t.Fatalf("deliver outbox: %v", err)
+	}
+	spy.mu.Lock()
+	durs := spy.outboxDur["new"]
+	spy.mu.Unlock()
+	if len(durs) != 1 || durs[0] != 3*time.Second {
+		t.Fatalf("expected 1 outbox duration of 3s, got %v", durs)
 	}
 }

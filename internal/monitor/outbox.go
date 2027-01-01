@@ -591,6 +591,13 @@ func (a *app) completeOutboxDelivery(ev outboxEvent) error {
 	Event(a.Config.Root, "send_ok", map[string]any{"opus_id": ev.Current.ID, "kind": ev.Kind})
 	if a.Metrics != nil {
 		a.Metrics.IncDelivery(ev.Kind, "delivered")
+		if !ev.CreatedAt.IsZero() {
+			dur := a.now().Sub(ev.CreatedAt)
+			if dur < 0 {
+				dur = 0
+			}
+			a.Metrics.ObserveOutboxDeliveryDuration(ev.Kind, dur)
+		}
 		if ev.Current.PubTS > 0 {
 			lag := a.now().Sub(time.Unix(ev.Current.PubTS, 0))
 			if lag < 0 {

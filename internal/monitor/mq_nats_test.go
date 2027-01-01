@@ -214,6 +214,9 @@ func TestSmoke_NATSJetStreamOutboxDeliveryAndDLQ(t *testing.T) {
 	if spy.mqMessages["publish:ok"] < 3 || spy.mqMessages["consume:ok"] != 2 || spy.mqMessages["consume:retry"] < 1 || spy.mqMessages["consume:dlq"] != 1 {
 		t.Fatalf("unexpected MQ metrics: %+v", spy.mqMessages)
 	}
+	if len(spy.outboxDur["new"]) != 2 {
+		t.Fatalf("expected 2 NATS outbox delivery duration observations, got %v", spy.outboxDur["new"])
+	}
 }
 
 func TestEdge_NATSOutageFallbackAndRecovery(t *testing.T) {
