@@ -113,6 +113,9 @@ func (c *biliClient) mergedCookiesLocked() map[string]string {
 	if c.Sessdata != "" {
 		cookies["SESSDATA"] = c.Sessdata
 	}
+	if c.BiliJCT != "" {
+		cookies["bili_jct"] = c.BiliJCT
+	}
 	return cookies
 }
 
@@ -169,12 +172,57 @@ func (c *biliClient) syncJarCookies() {
 	c.HTTP.Jar.SetCookies(biliAPIOriginURL, list)
 	c.HTTP.Jar.SetCookies(biliWebOriginURL, list)
 	c.HTTP.Jar.SetCookies(biliPassportOriginURL, list)
+	for _, origin := range c.extraJarOrigins {
+		c.HTTP.Jar.SetCookies(origin, list)
+	}
+}
+
+// UpdateAuthCookies atomically updates SESSDATA and bili_jct in memory and
+// hot-reloads the isolated CookieJar across all Bilibili origins without restart.
+func (c *biliClient) UpdateAuthCookies(sessdata, biliJCT string) {
+	sessdata = strings.TrimSpace(sessdata)
+	biliJCT = strings.TrimSpace(biliJCT)
+	c.mu.Lock()
+	if sessdata != "" {
+		c.Sessdata = sessdata
+	}
+	if biliJCT != "" {
+		c.BiliJCT = biliJCT
+	}
+	origins := append([]*url.URL{biliAPIOriginURL, biliWebOriginURL, biliPassportOriginURL}, c.extraJarOrigins...)
+	c.mu.Unlock()
+	if c.HTTP == nil || c.HTTP.Jar == nil {
+		return
+	}
+	var updates []*http.Cookie
+	if sessdata != "" {
+		updates = append(updates,
+			&http.Cookie{Name: "SESSDATA", Value: sessdata, Path: "/"},
+			&http.Cookie{Name: "SESSDATA", Value: sessdata, Path: "/", Domain: ".bilibili.com"},
+		)
+	}
+	if biliJCT != "" {
+		updates = append(updates,
+			&http.Cookie{Name: "bili_jct", Value: biliJCT, Path: "/"},
+			&http.Cookie{Name: "bili_jct", Value: biliJCT, Path: "/", Domain: ".bilibili.com"},
+		)
+	}
+	if len(updates) == 0 {
+		return
+	}
+	for _, origin := range origins {
+		c.HTTP.Jar.SetCookies(origin, updates)
+	}
 }
 
 func (c *biliClient) userCSRF() string {
 	c.mu.Lock()
+	jct := c.BiliJCT
 	raw := c.UserCookie
 	c.mu.Unlock()
+	if jct != "" {
+		return jct
+	}
 	return parseCookieHeader(raw)["bili_jct"]
 }
 

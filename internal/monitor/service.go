@@ -133,10 +133,19 @@ func prepare(root string) (*app, error) {
 
 	var authSource source
 	var checkCookie cookieInfoChecker
+	var refresher cookieRefresherIface
+	onAuthEvent := func(event string, details map[string]any) {
+		Event(cfg.Root, event, details)
+	}
 	if cfg.SessData != "" || cfg.Cookie != "" {
 		authBC := newBiliClient(buvid, cfg.SessData)
 		authBC.Buvid4 = buvid4
 		authBC.UserCookie = cfg.Cookie
+		biliJCT := cfg.BiliJCT
+		if biliJCT == "" {
+			biliJCT = parseCookieHeader(cfg.Cookie)["bili_jct"]
+		}
+		authBC.BiliJCT = biliJCT
 		authBC.NoRiskRetry = true
 		authBC.syncJarCookies()
 		authBC.OnSessionEvent = func(event string, details map[string]any) {
@@ -144,18 +153,28 @@ func prepare(root string) (*app, error) {
 		}
 		authSource = authBC
 		checkCookie = authBC.CheckCookieInfo
+		refresher = newCookieRefresher(
+			authBC,
+			filepath.Join(cfg.Root, ".env"),
+			cfg.SyncEnvPath,
+			biliJCT,
+			cfg.RefreshToken,
+			time.Now,
+			onAuthEvent,
+		)
 	}
 
+	authFallback := newAuthFallbackManager(authSource, checkCookie, time.Now, onAuthEvent)
+	authFallback.SetRefresher(refresher)
+
 	a := &app{
-		Config: cfg,
-		Store:  st,
-		Source: bc,
-		AuthFallback: newAuthFallbackManager(authSource, checkCookie, time.Now, func(event string, details map[string]any) {
-			Event(cfg.Root, event, details)
-		}),
-		Send:  feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret, Cache: st},
-		Now:   time.Now,
-		Delay: 450 * time.Millisecond,
+		Config:       cfg,
+		Store:        st,
+		Source:       bc,
+		AuthFallback: authFallback,
+		Send:         feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret, Cache: st},
+		Now:          time.Now,
+		Delay:        450 * time.Millisecond,
 	}
 	if cfg.TranscriptEnabled {
 		a.Transcript = newTRPCTranscriptClient(cfg)

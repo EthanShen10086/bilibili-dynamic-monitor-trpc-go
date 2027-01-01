@@ -51,6 +51,7 @@ type Telemetry struct {
 	imageCache       *prometheus.CounterVec
 	authFallback     *prometheus.CounterVec
 	sessdataStatus   prometheus.Gauge
+	sessdataRefresh  *prometheus.CounterVec
 	startTime        prometheus.Gauge
 
 	mu sync.Mutex
@@ -157,6 +158,10 @@ func (t *Telemetry) initBusinessMetrics() {
 		Name: "dynamic_monitor_sessdata_status",
 		Help: "Bilibili SESSDATA status (0=unconfigured, 1=valid, 2=refresh_recommended, -1=expired_or_invalid, -2=circuit_open).",
 	})
+	t.sessdataRefresh = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_sessdata_refresh_total",
+		Help: "Automated Bilibili SESSDATA cookie refresh outcomes.",
+	}, []string{"result"})
 	t.Registry.MustRegister(
 		t.publishToPush,
 		t.pollDuration,
@@ -171,6 +176,7 @@ func (t *Telemetry) initBusinessMetrics() {
 		t.imageCache,
 		t.authFallback,
 		t.sessdataStatus,
+		t.sessdataRefresh,
 	)
 }
 
@@ -217,6 +223,9 @@ func (t *Telemetry) preinitSeries() {
 	}
 	for _, r := range []string{"ok", "empty_feed", "expired", "risk_blocked", "budget_skipped", "cooldown_skipped", "circuit_open"} {
 		t.authFallback.WithLabelValues(r)
+	}
+	for _, r := range []string{"ok", "skipped_missing_creds", "failed", "circuit_open"} {
+		t.sessdataRefresh.WithLabelValues(r)
 	}
 	t.sessdataStatus.Set(0)
 }
@@ -337,6 +346,14 @@ func (t *Telemetry) SetSessDataStatus(status int) {
 		return
 	}
 	t.sessdataStatus.Set(float64(status))
+}
+
+// IncSessDataRefresh records an automated SESSDATA cookie refresh outcome.
+func (t *Telemetry) IncSessDataRefresh(result string) {
+	if t == nil {
+		return
+	}
+	t.sessdataRefresh.WithLabelValues(result).Inc()
 }
 
 // Report updates gauges from a status snapshot. Secret-bearing fields are ignored.

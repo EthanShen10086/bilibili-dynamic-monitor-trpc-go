@@ -25,6 +25,9 @@ type Config struct {
 	AppID              string
 	AppSecret          string
 	SessData           string
+	BiliJCT            string
+	RefreshToken       string
+	SyncEnvPath        string
 	Cookie             string
 	SQLitePath         string
 	TranscriptEnabled  bool
@@ -113,6 +116,13 @@ func defaultStr(v, fallback string) string {
 	return v
 }
 
+func loadBiliRefreshToken() string {
+	if v := strings.TrimSpace(os.Getenv("BILIBILI_REFRESH_TOKEN")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("BILIBILI_AC_TIME_VALUE"))
+}
+
 func parseCatchupSince(raw string) (time.Time, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -194,6 +204,9 @@ func LoadConfig(root string) (Config, error) {
 		AppID:              strings.TrimSpace(os.Getenv("FEISHU_APP_ID")),
 		AppSecret:          strings.TrimSpace(os.Getenv("FEISHU_APP_SECRET")),
 		SessData:           strings.TrimSpace(os.Getenv("BILIBILI_SESSDATA")),
+		BiliJCT:            strings.TrimSpace(os.Getenv("BILIBILI_BILI_JCT")),
+		RefreshToken:       loadBiliRefreshToken(),
+		SyncEnvPath:        strings.TrimSpace(os.Getenv("BILIBILI_SYNC_ENV_PATH")),
 		Cookie:             strings.TrimSpace(os.Getenv("BILIBILI_COOKIE")),
 		SQLitePath:         sqlitePath,
 		TranscriptEnabled:  f.Transcript.Enabled,

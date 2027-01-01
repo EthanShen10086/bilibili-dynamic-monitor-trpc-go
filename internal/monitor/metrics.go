@@ -16,6 +16,7 @@ type Metrics interface {
 	IncImageCache(result string)
 	IncAuthFallback(result string)
 	SetSessDataStatus(status int)
+	IncSessDataRefresh(result string)
 }
 
 func normalizePostKind(p post) string {

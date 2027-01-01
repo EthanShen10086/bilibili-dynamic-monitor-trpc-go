@@ -25,17 +25,19 @@ type recordingMetrics struct {
 	feishuCalls          map[string]int
 	imageCache           map[string]int
 	authFallback         map[string]int
+	sessdataRefresh      map[string]int
 	sessdataStatus       int
 }
 
 func newRecordingMetrics() *recordingMetrics {
 	return &recordingMetrics{
-		biliAPICalls:   map[string]int{},
-		biliRisks:      map[string]int{},
-		policyAdvisory: map[string]bool{},
-		feishuCalls:    map[string]int{},
-		imageCache:     map[string]int{},
-		authFallback:   map[string]int{},
+		biliAPICalls:    map[string]int{},
+		biliRisks:       map[string]int{},
+		policyAdvisory:  map[string]bool{},
+		feishuCalls:     map[string]int{},
+		imageCache:      map[string]int{},
+		authFallback:    map[string]int{},
+		sessdataRefresh: map[string]int{},
 	}
 }
 
@@ -102,6 +104,15 @@ func (m *recordingMetrics) IncAuthFallback(result string) {
 func (m *recordingMetrics) SetSessDataStatus(status int) {
 	m.mu.Lock()
 	m.sessdataStatus = status
+	m.mu.Unlock()
+}
+
+func (m *recordingMetrics) IncSessDataRefresh(result string) {
+	m.mu.Lock()
+	if m.sessdataRefresh == nil {
+		m.sessdataRefresh = make(map[string]int)
+	}
+	m.sessdataRefresh[result]++
 	m.mu.Unlock()
 }
 
