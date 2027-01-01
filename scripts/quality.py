@@ -72,7 +72,7 @@ def coverage():
     if not total_line:
         raise RuntimeError("coverage: failed to parse go tool cover output")
     pct = float(total_line[-1].split()[-1].rstrip("%"))
-    floor = float(os.environ.get("COVERAGE_FLOOR", "82.0"))
+    floor = float(os.environ.get("COVERAGE_FLOOR", "88.0"))
     print(f"coverage: business packages = {pct:.1f}% (floor {floor:.1f}%)", flush=True)
     if pct < floor:
         raise RuntimeError(f"coverage {pct:.1f}% is below floor {floor:.1f}%")
