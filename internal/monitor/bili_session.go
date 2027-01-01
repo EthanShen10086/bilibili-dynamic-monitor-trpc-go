@@ -18,7 +18,8 @@ import (
 
 const (
 	biliTicketHMACKey             = "XgwSnGZ1p"
-	defaultSessionRefreshCooldown = 5 * time.Minute
+	defaultSessionRefreshCooldown = 30 * time.Minute
+	defaultWBITTL                 = 12 * time.Hour
 	defaultSPITTL                 = 24 * time.Hour
 	defaultTicketTTL              = 60 * time.Hour
 	ticketRefreshLead             = 12 * time.Hour
@@ -255,7 +256,7 @@ func (c *biliClient) refreshSessionWork(ctx context.Context, needSPI, needTicket
 		c.ticketExpiry = now.Add(effectiveTicketTTL(ticketTTL))
 		if c.mixin == "" && navImg != "" && navSub != "" {
 			c.mixin = mixinKey(urlKey(navImg), urlKey(navSub))
-			c.expiry = now.Add(30 * time.Minute)
+			c.expiry = now.Add(defaultWBITTL)
 		}
 	}
 	firstBoot := !c.sessionBooted

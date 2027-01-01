@@ -39,7 +39,7 @@ func TestIsFakeBuvid(t *testing.T) {
 }
 
 func TestBiliSessionBootstrapHeadersCookiesAndCooldown(t *testing.T) {
-	var spiCalls, ticketCalls, feedCalls atomic.Int32
+	var spiCalls, ticketCalls, navCalls, feedCalls atomic.Int32
 	var mu sync.Mutex
 	var lastFeedHeaders http.Header
 	var bNuts []string
@@ -60,6 +60,7 @@ func TestBiliSessionBootstrapHeadersCookiesAndCooldown(t *testing.T) {
 	}
 
 	var emptyMode atomic.Bool
+	var hardRiskCode atomic.Int32
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -81,6 +82,7 @@ func TestBiliSessionBootstrapHeadersCookiesAndCooldown(t *testing.T) {
 			ticketCalls.Add(1)
 			_, _ = w.Write([]byte(`{"code":0,"data":{"ticket":"test-ticket-val","ttl":259200,"nav":{"img":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`))
 		case "/x/web-interface/nav":
+			navCalls.Add(1)
 			_, _ = w.Write([]byte(`{"code":0,"data":{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`))
 		case "/x/polymer/web-dynamic/v1/feed/space":
 			feedCalls.Add(1)
@@ -93,6 +95,14 @@ func TestBiliSessionBootstrapHeadersCookiesAndCooldown(t *testing.T) {
 				}
 			}
 			mu.Unlock()
+			if code := hardRiskCode.Load(); code != 0 {
+				if code == http.StatusPreconditionFailed {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+				_, _ = w.Write([]byte(`{"code":-352,"message":"风控校验失败"}`))
+				return
+			}
 			if emptyMode.Load() {
 				_, _ = w.Write([]byte(`{"code":0,"data":{"items":[]}}`))
 				return
@@ -161,23 +171,42 @@ func TestBiliSessionBootstrapHeadersCookiesAndCooldown(t *testing.T) {
 		t.Fatalf("b_nut should remain stable across requests, got %v", bNuts)
 	}
 
-	// Poll 3 (2 min after boot): empty_feed within 5-min cooldown must NOT spam SPI/ticket
+	// Poll 3 & 4: empty_feed must NEVER churn SPI/GenWebTicket/nav, even after 40 minutes
 	emptyMode.Store(true)
+	advance(10 * time.Minute)
+	if _, err := client.List(context.Background(), 322005137); err == nil {
+		t.Fatal("expected empty_feed error")
+	}
+	advance(35 * time.Minute)
+	if _, err := client.List(context.Background(), 322005137); err == nil {
+		t.Fatal("expected empty_feed error")
+	}
+	if spiCalls.Load() != 1 || ticketCalls.Load() != 1 || navCalls.Load() != 0 {
+		t.Fatalf("empty_feed must not churn SPI/ticket/nav, got spi=%d ticket=%d nav=%d", spiCalls.Load(), ticketCalls.Load(), navCalls.Load())
+	}
+	emptyMode.Store(false)
+
+	// Poll 5 (46 min after boot, >30m cooldown): hard risk 412 refreshes SPI/ticket once
+	hardRiskCode.Store(http.StatusPreconditionFailed)
 	advance(time.Minute)
 	if _, err := client.List(context.Background(), 322005137); err == nil {
-		t.Fatal("expected empty_feed error")
-	}
-	if spiCalls.Load() != 1 || ticketCalls.Load() != 1 {
-		t.Fatalf("empty_feed inside 5m cooldown should not re-call SPI/ticket, got spi=%d ticket=%d", spiCalls.Load(), ticketCalls.Load())
-	}
-
-	// Poll 4 (6 min after boot): empty_feed past 5-min cooldown refreshes session cleanly
-	advance(5 * time.Minute)
-	if _, err := client.List(context.Background(), 322005137); err == nil {
-		t.Fatal("expected empty_feed error")
+		t.Fatal("expected 412 error")
 	}
 	if spiCalls.Load() != 2 || ticketCalls.Load() != 2 {
-		t.Fatalf("empty_feed past 5m cooldown should refresh SPI/ticket, got spi=%d ticket=%d", spiCalls.Load(), ticketCalls.Load())
+		t.Fatalf("hard risk 412 past 30m cooldown should refresh SPI/ticket, got spi=%d ticket=%d", spiCalls.Load(), ticketCalls.Load())
+	}
+
+	// Poll 6 (10 min later, inside 30m cooldown): hard risk -352 must NOT re-call SPI/ticket, but WBI retries independently
+	hardRiskCode.Store(-352)
+	advance(10 * time.Minute)
+	if _, err := client.List(context.Background(), 322005137); err == nil {
+		t.Fatal("expected -352 error")
+	}
+	if spiCalls.Load() != 2 || ticketCalls.Load() != 2 {
+		t.Fatalf("hard risk inside 30m cooldown must not re-call SPI/ticket, got spi=%d ticket=%d", spiCalls.Load(), ticketCalls.Load())
+	}
+	if navCalls.Load() == 0 {
+		t.Fatal("expected -352 to refresh WBI key independently via nav")
 	}
 	if len(events) < 2 || events[0] != "session_bootstrapped" || events[1] != "session_refreshed" {
 		t.Fatalf("unexpected session events: %v", events)
