@@ -15,6 +15,8 @@
 ```sh
 make build
 cp .env.example .env
+
+> B 站请求默认使用 Chrome `uTLS` TLS 指纹模拟（HTTP/1.1 ALPN），并保持长期稳定设备指纹（`buvid3`/`buvid4`/`bili_ticket` 仅在真实 TTL 过期或硬风控 `-352`/`412` 且满足 ≥30 分钟冷却时刷新，`empty_feed` 软风控不再高频换指纹）。若需彻底消除匿名 `empty_feed`，可在本地 `.env`（`chmod 600`）配置只读小号 `BILIBILI_SESSDATA`。
 chmod 600 .env
 # 在「史诗级韭菜」群添加自定义机器人，打开签名校验，把地址和密钥写入 .env
 # 配图预览还要把飞书自建应用的 FEISHU_APP_ID 和 FEISHU_APP_SECRET 写入 .env

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复与优化（停止指纹高频轮换 + Chrome uTLS 指纹模拟）
+- **停止 `empty_feed` 触发的 5 分钟高频指纹轮换（`internal/monitor/bilibili.go`、`internal/monitor/bili_session.go`）**：
+  - `empty_feed` 软风控不再调用 `onRiskEvent`，避免反复请求 `/x/frontend/finger/spi`、`GenWebTicket` 与 `/x/web-interface/nav`（贴近真实浏览器长期稳定设备指纹的行为）。
+  - 会话指纹仅在真实 TTL 过期（SPI 24h / `bili_ticket` 约 2.5 天）或硬风控（`-352` / `412`）时刷新，并将硬风控刷新冷却从 `5m` 收紧为 `>= 30m`。
+  - WBI 签名密钥缓存 TTL 提升至 `12h` 且与会话刷新解耦，仅在 `-352`/WBI 签名失效时独立刷新。
+- **接入 Chrome TLS 指纹模拟（`internal/monitor/bili_tls.go`）**：默认 `biliClient` 传输层基于 `github.com/refraction-networking/utls`（`HelloChrome_Auto`，ALPN 协商 `http/1.1`），消除 Go 标准库默认 TLS 指纹特征。
+
 ### 优化（3 分钟及时性上限、自适应轮询调速与健康状态去抖）
 - **空列表软风控退避硬上限 180s（`internal/monitor/backoff.go`）**：`empty_feed` 退避收紧为 `75s → 110s → 150s → 上限 180s`（±10% 抖动并硬钳位 `<= 180s`），严格守住 3 分钟及时性红线。
 - **滑动窗口自适应轮询调速与策略建议指标（`internal/monitor/adaptive_policy.go`）**：

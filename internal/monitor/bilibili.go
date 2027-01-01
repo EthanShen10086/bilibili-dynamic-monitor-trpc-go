@@ -125,8 +125,9 @@ func newBiliClient(buvid, sessdata string) *biliClient {
 	now := time.Now()
 	c := &biliClient{
 		HTTP: &http.Client{
-			Timeout: 15 * time.Second,
-			Jar:     newCookieJar(),
+			Timeout:   15 * time.Second,
+			Transport: newBiliTLSTransport(nil),
+			Jar:       newCookieJar(),
 		},
 		Buvid:           strings.TrimSpace(buvid),
 		Sessdata:        strings.TrimSpace(sessdata),
@@ -214,7 +215,7 @@ func (c *biliClient) wbi(ctx context.Context, force bool) (string, error) {
 	mixin := mixinKey(urlKey(nav.Data.WBI.Img), urlKey(nav.Data.WBI.Sub))
 	c.mu.Lock()
 	c.mixin = mixin
-	c.expiry = c.now().Add(30 * time.Minute)
+	c.expiry = c.now().Add(defaultWBITTL)
 	c.mu.Unlock()
 	return mixin, nil
 }
@@ -436,7 +437,6 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 	}
 	if rawItems == 0 {
 		c.incRisk("feed_space", "empty_feed")
-		c.onRiskEvent(ctx, "empty_feed")
 		return nil, &biliError{Code: -1, Text: "动态列表是空的：B 站返回 code 0 且 items 为空", Retry: true, Kind: "empty_feed"}
 	}
 	posts, err := parseSpaceFeed(body)
@@ -445,7 +445,6 @@ func (c *biliClient) List(ctx context.Context, mid int64) ([]post, error) {
 	}
 	if len(posts) == 0 {
 		c.incRisk("feed_space", "empty_feed")
-		c.onRiskEvent(ctx, "empty_feed")
 		return nil, &biliError{Code: -1, Text: "动态列表是空的：接口有条目但没有解析出动态", Retry: true, Kind: "empty_feed"}
 	}
 	return posts, nil
