@@ -43,6 +43,8 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 	telemetry.IncSessDataRefresh("ok")
 	telemetry.IncSessDataRefresh("skipped_missing_creds")
 	telemetry.IncDelivery("new", "delivered")
+	telemetry.ObserveOutboxDeliveryDuration("new", 250*time.Millisecond)
+	telemetry.ObserveOutboxDeliveryDuration("pin", -1*time.Second)
 	telemetry.IncDelivery("new", "retry")
 	telemetry.IncDelivery("new", "dead_letter")
 	telemetry.SetOutboxDepth("pending", 2)
@@ -82,6 +84,9 @@ func TestMetricsExcludeSecretsAndReportHealth(t *testing.T) {
 		`dynamic_monitor_sessdata_refresh_total{result="ok"} 1`,
 		`dynamic_monitor_sessdata_refresh_total{result="skipped_missing_creds"} 1`,
 		`dynamic_monitor_delivery_total{kind="new",status="delivered"} 1`,
+		`dynamic_monitor_outbox_delivery_duration_seconds_count{kind="new"} 1`,
+		`dynamic_monitor_outbox_delivery_duration_seconds_bucket{kind="new",le="0.25"} 1`,
+		`dynamic_monitor_outbox_delivery_duration_seconds_count{kind="pin"} 1`,
 		`dynamic_monitor_delivery_total{kind="new",status="retry"} 1`,
 		`dynamic_monitor_delivery_total{kind="new",status="dead_letter"} 1`,
 		`dynamic_monitor_outbox_depth{state="pending"} 2`,

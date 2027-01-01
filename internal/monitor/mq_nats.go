@@ -23,11 +23,12 @@ const (
 )
 
 type mqOutboxEnvelope struct {
-	EventKey string `json:"event_key"`
-	OpusID   string `json:"opus_id"`
-	Kind     string `json:"kind"`
-	Current  post   `json:"current"`
-	Previous post   `json:"previous"`
+	EventKey  string    `json:"event_key"`
+	OpusID    string    `json:"opus_id"`
+	Kind      string    `json:"kind"`
+	Current   post      `json:"current"`
+	Previous  post      `json:"previous"`
+	CreatedAt time.Time `json:"created_at,omitempty"`
 }
 
 type mqDLQEnvelope struct {
@@ -272,11 +273,12 @@ func (b *natsMQBridge) Publish(ctx context.Context, ev outboxEvent) error {
 		return nats.ErrDisconnected
 	}
 	payload, err := json.Marshal(mqOutboxEnvelope{
-		EventKey: ev.EventKey,
-		OpusID:   ev.OpusID,
-		Kind:     ev.Kind,
-		Current:  ev.Current,
-		Previous: ev.Previous,
+		EventKey:  ev.EventKey,
+		OpusID:    ev.OpusID,
+		Kind:      ev.Kind,
+		Current:   ev.Current,
+		Previous:  ev.Previous,
+		CreatedAt: ev.CreatedAt,
 	})
 	if err != nil {
 		b.app.incMQMessage("publish", "error")
@@ -302,11 +304,12 @@ func (b *natsMQBridge) publishDLQ(ctx context.Context, ev outboxEvent, attempts 
 	}
 	payload, err := json.Marshal(mqDLQEnvelope{
 		mqOutboxEnvelope: mqOutboxEnvelope{
-			EventKey: ev.EventKey,
-			OpusID:   ev.OpusID,
-			Kind:     ev.Kind,
-			Current:  ev.Current,
-			Previous: ev.Previous,
+			EventKey:  ev.EventKey,
+			OpusID:    ev.OpusID,
+			Kind:      ev.Kind,
+			Current:   ev.Current,
+			Previous:  ev.Previous,
+			CreatedAt: ev.CreatedAt,
 		},
 		Attempts: attempts,
 		Error:    safeLogReason(sendErr),
@@ -329,11 +332,12 @@ func (b *natsMQBridge) handleMessage(ctx context.Context, msg *nats.Msg) {
 		return
 	}
 	ev := outboxEvent{
-		EventKey: env.EventKey,
-		OpusID:   env.OpusID,
-		Kind:     env.Kind,
-		Current:  env.Current,
-		Previous: env.Previous,
+		EventKey:  env.EventKey,
+		OpusID:    env.OpusID,
+		Kind:      env.Kind,
+		Current:   env.Current,
+		Previous:  env.Previous,
+		CreatedAt: env.CreatedAt,
 	}
 	if err := b.app.sendOutboxCard(ctx, ev); err != nil {
 		b.handleDeliveryError(ctx, msg, ev, err)

@@ -1,6 +1,9 @@
 ## [Unreleased]
 
 ### 新增与优化
+- **Outbox 端到端投递耗时直方图（`dynamic_monitor_outbox_delivery_duration_seconds`）**：
+  - 新增 Prometheus Histogram `dynamic_monitor_outbox_delivery_duration_seconds{kind}`（桶位 `0.05..300s`），统计从 Outbox 事件创建（`created_at`）到最终飞书送达确认（`delivered` ACK）的端到端延迟，同时覆盖直连 SQLite Outbox Worker 与 NATS JetStream 持久化消费者链路（通过 `mqOutboxEnvelope.created_at` 透传）。
+  - 补充单元、NATS 冒烟与 HTTP `/metrics` 契约测试断言。
 - **NATS JetStream 轻量 MQ 接入（`SQLite Outbox → NATS JetStream → Durable Consumer / DLQ`）**：
   - 新增可选 `mq:` 配置段（`internal/monitor/config.go`、`config.yaml`），默认关闭向后兼容；开启后由 SQLite WAL Outbox 原子落盘并携带 `Nats-Msg-Id` 幂等去重键发布至 JetStream `BILI_DYNAMIC` Stream（`bili.dynamic.events`），由持久化消费者（`dynamic-feishu-deliverer`）按指数退避重试投递飞书，超限自动转入死信主题 `bili.dlq.dynamic` 并同步标记 SQLite `dead_letter`。
   - NATS 临时不可用或重启时，事件安全滞留本地 SQLite Outbox（零丢数、不误入死信），重连后自动续传。
