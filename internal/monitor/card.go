@@ -381,38 +381,100 @@ func two(n int) string {
 
 func buildPinCard(displayName string, current post) card {
 	name := resolveAuthorName(displayName, current.Author)
-	when := ""
+	body := escapeLark(strings.TrimSpace(current.PinText))
+	if meta := formatPinMeta(current); meta != "" {
+		if body != "" {
+			body += "\n\n"
+		}
+		body += meta
+	}
+	footer := ""
 	if current.PinAt > 0 {
-		when = time.Unix(current.PinAt, 0).In(time.FixedZone("Asia/Shanghai", 8*60*60)).Format("2006-01-02 15:04")
-	}
-	body := escapeLark(current.PinText) + "\n\n评论者：" + escapeLark(current.PinUser) + " | 👍 " + strconv.Itoa(current.PinLikes) + " | 💬 " + strconv.Itoa(current.PinReplies)
-	if topic := pinTopicLabel(current); topic != "" {
-		body += "\n所属动态：" + escapeLark(topic)
-	}
-	if when != "" {
-		body += "\n\n🕐 评论时间：" + when
+		when := time.Unix(current.PinAt, 0).In(time.FixedZone("Asia/Shanghai", 8*60*60)).Format("2006-01-02 15:04")
+		footer = "🕐 评论时间：" + when
 	}
 	return card{
 		Template: "orange",
 		Title:    "📌 " + name + " 的动态有新置顶评论",
 		Body:     body,
+		Quote:    formatPinParentQuote(current),
+		Footer:   footer,
 		Link:     current.Link(),
 		Button:   "查看动态",
 		Primary:  true,
 	}
 }
 
-func pinTopicLabel(p post) string {
-	s := strings.TrimSpace(p.Summary)
-	if s == "" {
-		s = strings.TrimSpace(p.Text)
+func formatPinMeta(current post) string {
+	parts := make([]string, 0, 3)
+	if user := strings.TrimSpace(current.PinUser); user != "" {
+		parts = append(parts, "👤 "+escapeLark(user))
 	}
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = strings.TrimSpace(s[:i])
+	if current.PinLikes > 0 {
+		parts = append(parts, "👍 "+strconv.Itoa(current.PinLikes))
 	}
-	runes := []rune(s)
-	if len(runes) > 60 {
-		return string(runes[:60]) + "…"
+	if current.PinReplies > 0 {
+		parts = append(parts, "💬 "+strconv.Itoa(current.PinReplies))
 	}
-	return s
+	return strings.Join(parts, " · ")
+}
+
+func formatPinParentQuote(current post) string {
+	title, excerpt := condensePinParent(current)
+	if title == "" && excerpt == "" {
+		return ""
+	}
+	lines := []string{"**所属动态：**"}
+	if headline := formatPinParentHeadline(current, title); headline != "" {
+		lines = append(lines, headline)
+	}
+	if excerpt != "" && excerpt != title {
+		lines = append(lines, escapeLark(excerpt))
+	}
+	if when := current.When(); when != "" {
+		lines = append(lines, "🕐 原动态发布："+escapeLark(when))
+	}
+	return strings.Join(lines, "\n\n")
+}
+
+func formatPinParentHeadline(current post, title string) string {
+	switch {
+	case current.Charging && title != "":
+		return "⚡ **【充电专属】" + escapeLark(title) + "**"
+	case current.Charging:
+		return "⚡ **【充电专属】**"
+	case title == "":
+		return ""
+	case current.Video:
+		return "🎬 **" + escapeLark(title) + "**"
+	case current.Kind == postKindForward:
+		return "🔁 **" + escapeLark(title) + "**"
+	default:
+		return "**" + escapeLark(title) + "**"
+	}
+}
+
+func condensePinParent(p post) (title, excerpt string) {
+	text := strings.TrimSpace(p.Text)
+	if text == "" {
+		text = strings.TrimSpace(p.Summary)
+	}
+	if text == "" {
+		return "", ""
+	}
+	if lead, rest := splitLead(text); lead != "" {
+		return truncateRunes(lead, 60), truncateRunes(collapseSpaces(rest), 140)
+	}
+	if head, tail, ok := strings.Cut(text, "\n"); ok {
+		head = strings.TrimSpace(head)
+		tail = strings.TrimSpace(tail)
+		if head != "" && tail != "" {
+			return truncateRunes(head, 60), truncateRunes(collapseSpaces(tail), 140)
+		}
+	}
+	flat := collapseSpaces(text)
+	if len([]rune(flat)) <= 60 {
+		return flat, ""
+	}
+	return "", truncateRunes(flat, 140)
 }

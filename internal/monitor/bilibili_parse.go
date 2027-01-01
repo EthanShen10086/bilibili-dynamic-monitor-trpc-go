@@ -70,6 +70,9 @@ type feedMajor struct {
 	LiveRcmd *struct {
 		Content string `json:"content"`
 	} `json:"live_rcmd"`
+	None *struct {
+		Tips string `json:"tips"`
+	} `json:"none"`
 }
 
 type feedOrigItem struct {

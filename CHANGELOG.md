@@ -1,6 +1,16 @@
 ## [Unreleased]
 
 ### 新增与优化
+- **置顶评论卡片结构化引用升级（`internal/monitor/card.go`）**：
+  - 置顶评论正文独立突出展示，评论者与互动统计精简为单行 `👤 <作者> · 👍 N · 💬 M`，自动省略 `0` 计数（不再出现 `💬 0` 噪音）。
+  - 复用与转发卡片一致的 `<hr>` + 结构化 `**所属动态：**` 引用块（包含原动态标题/类型徽章、最多 140 字正文摘要与原动态发布时间），无需向上翻屏即可快速定位评论上下文。
+- **转发动态删除原帖容错（`internal/monitor/bilibili_parse.go`、`internal/monitor/forward.go`）**：
+  - 补充解析 `MAJOR_TYPE_NONE.none.tips`（如「源动态已被作者删除」），避免转发已删原动态时引用块为空。
+- **主干核心 Feature 端到端冒烟测试与提交/推送/CI 强门禁（`internal/monitor/smoke_test.go`、`Makefile`、`scripts/quality.py`、`.githooks/*`、`.github/workflows/ci.yml`）**：
+  - 新增 7 组 `TestSmoke_*` 全链路冒烟测试（真实 SQLite + Mock B 站/飞书 HTTP 服务），覆盖普通动态/短标题加粗/配图、转发动态新建与编辑/删原帖、视频动态与 tRPC 转写触发、动态编辑 Diff 高亮、置顶评论新建与更新卡片、匿名优先 + `SESSDATA` 兜底与熔断、Cookie 自动续期与 `.env` 原子同步。
+  - 新增 `make smoke` 并接入 `make verify`、`.githooks/pre-commit`、`.githooks/pre-push`（含 `darwin/arm64` 构建检查）与 GitHub CI 必跑步骤。
+
+### 新增与优化
 - **B 站 Cookie 全自动续期与内存热重载引擎**：
   - 纯 Go 标准库（零外部依赖）实现 B 站官方 4 步 Web Cookie 续期流程：RSA-OAEP SHA-256 `CorrespondPath` → `correspond/1/<path>` 提取 `refresh_csrf` → `cookie/refresh` 轮换 `SESSDATA`/`bili_jct`/`refresh_token` → `confirm/refresh` 注销旧令牌。
   - 仅在每 12 小时只读 `cookie/info` 返回 `refresh: true` 时按需触发，内置 ≥12 小时冷却与失败熔断；仅配置 `BILIBILI_SESSDATA` 时自动优雅降级为只读健康探测并记录 `dynamic_monitor_sessdata_refresh_total{result="skipped_missing_creds"}`。

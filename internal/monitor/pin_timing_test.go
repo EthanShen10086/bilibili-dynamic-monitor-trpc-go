@@ -84,8 +84,8 @@ func TestReadyVideoPinCheckedWhileInDetailRefreshWindow(t *testing.T) {
 	if len(send.cards) != 2 || send.cards[1].Template != "orange" || !strings.Contains(send.cards[1].Body, "我没有真蹲坑哈") {
 		t.Fatalf("poll 2 should push pin immediately while index<DetailRefreshCount: %+v", send.cards)
 	}
-	if !strings.Contains(send.cards[1].Body, "所属动态：第1342日投资记录") || !strings.Contains(send.cards[1].Body, "评论时间：") {
-		t.Fatalf("pin card missing topic or comment time label: %s", send.cards[1].Body)
+	if !strings.Contains(send.cards[1].Quote, "**所属动态：**") || !strings.Contains(send.cards[1].Quote, "第1342日投资记录") || !strings.Contains(send.cards[1].Footer, "评论时间：") {
+		t.Fatalf("pin card missing structured parent quote or comment time footer: quote=%q footer=%q", send.cards[1].Quote, send.cards[1].Footer)
 	}
 
 	// 再过 3 分钟刷新一次，既不能重复发送，也不能把库里 pin_rpid 抹空。

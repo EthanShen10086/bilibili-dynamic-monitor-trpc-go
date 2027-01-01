@@ -54,6 +54,10 @@ def lint():
     run([tool("golangci-lint"), "run"])
 
 
+def smoke():
+    run(["go", "test", "-race", "-v", "-count=1", "-timeout=2m", "-run", "^TestSmoke_", "./..."])
+
+
 def unit():
     run(["go", "test", "-race", "-timeout=2m", "./..."])
 
@@ -61,6 +65,7 @@ def unit():
 def verify():
     formatting()
     lint()
+    smoke()
     unit()
     run(["go", "mod", "tidy", "-diff"])
     run([tool("govulncheck"), "./..."])
@@ -73,13 +78,14 @@ def secrets(history=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["tools", "fmt", "fmt-check", "lint", "test", "verify", "secrets", "secrets-history"])
+    parser.add_argument("action", choices=["tools", "fmt", "fmt-check", "lint", "smoke", "test", "verify", "secrets", "secrets-history"])
     action = parser.parse_args().action
     actions = {
         "tools": install,
         "fmt": lambda: formatting(True),
         "fmt-check": formatting,
         "lint": lint,
+        "smoke": smoke,
         "test": unit,
         "verify": verify,
         "secrets": secrets,

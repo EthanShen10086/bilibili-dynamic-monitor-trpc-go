@@ -98,6 +98,10 @@ if [ -f go.mod ]; then
     echo "[pre-commit] go vet 失败" >&2
     status=1
   fi
+  if ! CGO_ENABLED=0 go test -count=1 -run "^TestSmoke_" ./internal/monitor; then
+    echo "[pre-commit] 主干冒烟测试 (TestSmoke_) 失败" >&2
+    status=1
+  fi
 fi
 
 gitleaks_bin=""
