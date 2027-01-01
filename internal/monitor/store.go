@@ -120,7 +120,10 @@ CREATE TABLE IF NOT EXISTS image_cache (
 			return err
 		}
 	}
-	return s.ensureOutboxKind()
+	if err := s.ensureOutboxKind(); err != nil {
+		return err
+	}
+	return s.ensureOutboxEvents()
 }
 
 func (s *store) ensureColumn(table, name, def string) error {
@@ -194,47 +197,24 @@ type job struct {
 }
 
 func (s *store) Enqueue(kind string, current, previous post) error {
-	cur, err := json.Marshal(current)
-	if err != nil {
-		return err
-	}
-	prev, err := json.Marshal(previous)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`INSERT INTO outbox (opus_id, kind, current, previous) VALUES (?, ?, ?, ?)
-ON CONFLICT(opus_id, kind) DO UPDATE SET current = excluded.current, previous = excluded.previous`,
-		current.ID, kind, string(cur), string(prev))
-	return err
+	return s.enqueueOutbox(kind, current, previous, time.Now(), defaultOutboxMaxAttempts, true)
 }
 
 func (s *store) Pending() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(1) FROM outbox`).Scan(&n)
-	return n, err
+	pending, delivering, _, err := s.OutboxCounts()
+	return pending + delivering, err
 }
 
 func (s *store) Jobs() ([]job, error) {
-	rows, err := s.db.Query(`SELECT kind, current, previous FROM outbox
-ORDER BY CAST(opus_id AS INTEGER), opus_id,
-  CASE kind WHEN 'new' THEN 0 WHEN 'edit' THEN 1 WHEN 'pin' THEN 2 ELSE 3 END`)
+	evs, err := s.OutboxByStatus(outboxStatusPending)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { logClose(rows.Close()) }()
-	var jobs []job
-	for rows.Next() {
-		var cur, prev string
-		var j job
-		if err := rows.Scan(&j.Kind, &cur, &prev); err != nil {
-			return nil, err
-		}
-		if json.Unmarshal([]byte(cur), &j.Current) != nil || json.Unmarshal([]byte(prev), &j.Previous) != nil {
-			return nil, fmt.Errorf("待发送记录损坏")
-		}
-		jobs = append(jobs, j)
+	jobs := make([]job, 0, len(evs))
+	for _, ev := range evs {
+		jobs = append(jobs, job{Kind: ev.Kind, Current: ev.Current, Previous: ev.Previous})
 	}
-	return jobs, rows.Err()
+	return jobs, nil
 }
 
 func (s *store) Ack(id, kind, hash, pin string) error {
@@ -251,7 +231,8 @@ func (s *store) Ack(id, kind, hash, pin string) error {
 		logClose(tx.Rollback())
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM outbox WHERE opus_id = ? AND kind = ?`, id, kind); err != nil {
+	if _, err := tx.Exec(`UPDATE outbox_events SET status = ?, updated_at = ? WHERE opus_id = ? AND kind = ? AND status IN ('pending', 'delivering')`,
+		outboxStatusDelivered, time.Now().Unix(), id, kind); err != nil {
 		logClose(tx.Rollback())
 		return err
 	}
@@ -411,7 +392,7 @@ func (s *store) UnsentSince(cutoff int64) ([]post, error) {
 	rows, err := s.db.Query(`SELECT `+dynamicsPostColumns+`
 FROM dynamics d
 WHERE d.delivered = 0 AND d.pub_ts >= ?
-  AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.opus_id = d.opus_id AND o.kind = 'new')
+  AND NOT EXISTS (SELECT 1 FROM outbox_events o WHERE o.opus_id = d.opus_id AND o.kind = 'new')
 ORDER BY d.pub_ts, CAST(d.opus_id AS INTEGER), d.opus_id`, cutoff)
 	if err != nil {
 		return nil, err

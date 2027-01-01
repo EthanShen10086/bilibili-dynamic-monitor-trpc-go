@@ -1,6 +1,10 @@
 package monitor
 
-import "time"
+import (
+	"errors"
+	"strings"
+	"time"
+)
 
 // Metrics records bounded-cardinality business, risk-control, and delivery telemetry.
 // Implementations must be safe for concurrent use.
@@ -17,6 +21,30 @@ type Metrics interface {
 	IncAuthFallback(result string)
 	SetSessDataStatus(status int)
 	IncSessDataRefresh(result string)
+	IncDelivery(kind, status string)
+	SetOutboxDepth(state string, count int)
+	SetBlindSpotSeconds(seconds float64)
+	IncPoll(source, outcome string)
+}
+
+func classifyPollOutcome(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	if isEmptyFeedError(err) {
+		return "empty_feed"
+	}
+	var be *biliError
+	if errors.As(err, &be) {
+		if be.Kind == "risk_control" || be.Kind == "rate_limit" || be.Code == -352 || be.Code == 412 || be.Code == -412 {
+			return "risk_control"
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "-352") || strings.Contains(msg, "412") || strings.Contains(msg, "风控") {
+		return "risk_control"
+	}
+	return "error"
 }
 
 func normalizePostKind(p post) string {

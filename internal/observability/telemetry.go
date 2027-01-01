@@ -52,6 +52,10 @@ type Telemetry struct {
 	authFallback     *prometheus.CounterVec
 	sessdataStatus   prometheus.Gauge
 	sessdataRefresh  *prometheus.CounterVec
+	deliveryTotal    *prometheus.CounterVec
+	outboxDepth      *prometheus.GaugeVec
+	blindSpotSeconds prometheus.Gauge
+	pollTotal        *prometheus.CounterVec
 	startTime        prometheus.Gauge
 
 	mu sync.Mutex
@@ -162,6 +166,22 @@ func (t *Telemetry) initBusinessMetrics() {
 		Name: "dynamic_monitor_sessdata_refresh_total",
 		Help: "Automated Bilibili SESSDATA cookie refresh outcomes.",
 	}, []string{"result"})
+	t.deliveryTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_delivery_total",
+		Help: "Total outbox delivery outcomes by event kind and status (delivered, retry, dead_letter, failed).",
+	}, []string{"kind", "status"})
+	t.outboxDepth = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_outbox_depth",
+		Help: "Current number of events in the SQLite WAL outbox by state (pending, dead_letter).",
+	}, []string{"state"})
+	t.blindSpotSeconds = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_blind_spot_seconds",
+		Help: "Seconds elapsed since the last successful non-empty Bilibili feed poll.",
+	})
+	t.pollTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_poll_total",
+		Help: "Total feed poll outcomes by source and outcome (ok, empty_feed, error, risk_control).",
+	}, []string{"source", "outcome"})
 	t.Registry.MustRegister(
 		t.publishToPush,
 		t.pollDuration,
@@ -177,6 +197,10 @@ func (t *Telemetry) initBusinessMetrics() {
 		t.authFallback,
 		t.sessdataStatus,
 		t.sessdataRefresh,
+		t.deliveryTotal,
+		t.outboxDepth,
+		t.blindSpotSeconds,
+		t.pollTotal,
 	)
 }
 
@@ -228,6 +252,19 @@ func (t *Telemetry) preinitSeries() {
 		t.sessdataRefresh.WithLabelValues(r)
 	}
 	t.sessdataStatus.Set(0)
+	for _, kind := range []string{"new", "edit", "pin"} {
+		for _, st := range []string{"delivered", "retry", "dead_letter", "failed"} {
+			t.deliveryTotal.WithLabelValues(kind, st)
+		}
+	}
+	t.outboxDepth.WithLabelValues("pending").Set(0)
+	t.outboxDepth.WithLabelValues("dead_letter").Set(0)
+	t.blindSpotSeconds.Set(0)
+	for _, src := range []string{"anonymous", "auth_fallback"} {
+		for _, out := range []string{"ok", "empty_feed", "error", "risk_control"} {
+			t.pollTotal.WithLabelValues(src, out)
+		}
+	}
 }
 
 // ObservePublishToPush records publish-to-Feishu delivery latency, clamping negative values to 0.
@@ -356,6 +393,44 @@ func (t *Telemetry) IncSessDataRefresh(result string) {
 	t.sessdataRefresh.WithLabelValues(result).Inc()
 }
 
+// IncDelivery records an outbox delivery outcome (delivered, retry, dead_letter, failed).
+func (t *Telemetry) IncDelivery(kind, status string) {
+	if t == nil {
+		return
+	}
+	t.deliveryTotal.WithLabelValues(kind, status).Inc()
+}
+
+// SetOutboxDepth sets the current outbox queue depth for a state (pending, dead_letter).
+func (t *Telemetry) SetOutboxDepth(state string, count int) {
+	if t == nil {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
+	t.outboxDepth.WithLabelValues(state).Set(float64(count))
+}
+
+// SetBlindSpotSeconds sets seconds elapsed since the last successful non-empty feed poll.
+func (t *Telemetry) SetBlindSpotSeconds(seconds float64) {
+	if t == nil {
+		return
+	}
+	if seconds < 0 {
+		seconds = 0
+	}
+	t.blindSpotSeconds.Set(seconds)
+}
+
+// IncPoll records a feed poll outcome by source and outcome.
+func (t *Telemetry) IncPoll(source, outcome string) {
+	if t == nil {
+		return
+	}
+	t.pollTotal.WithLabelValues(source, outcome).Inc()
+}
+
 // Report updates gauges from a status snapshot. Secret-bearing fields are ignored.
 func (t *Telemetry) Report(s monitor.Status) {
 	if t == nil {
@@ -372,12 +447,21 @@ func (t *Telemetry) Report(s monitor.Status) {
 		t.health.WithLabelValues(k).Set(value)
 	}
 	t.pending.Set(float64(s.Pending))
+	t.outboxDepth.WithLabelValues("pending").Set(float64(s.Pending))
+	t.outboxDepth.WithLabelValues("dead_letter").Set(float64(s.DeadLetter))
 	t.tracked.Set(float64(s.Tracked))
 	if !s.LastPoll.IsZero() {
 		t.lastPoll.Set(float64(s.LastPoll.Unix()))
 	}
 	if !s.LastListOK.IsZero() {
 		t.lastOK.Set(float64(s.LastListOK.Unix()))
+		gap := now.Sub(s.LastListOK).Seconds()
+		if gap < 0 {
+			gap = 0
+		}
+		t.blindSpotSeconds.Set(gap)
+	} else {
+		t.blindSpotSeconds.Set(0)
 	}
 }
 

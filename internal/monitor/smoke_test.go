@@ -575,3 +575,62 @@ func TestSmoke_CookieAutoRefresh_AndAtomicEnvSync(t *testing.T) {
 		t.Fatalf("expected 0600 mode on primary env, got %v err=%v", info.Mode().Perm(), err)
 	}
 }
+
+func TestSmoke_OutboxAsyncDeliveryAndSLI(t *testing.T) {
+	h := newSmokeHarness(t, nil)
+	base := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	src := &smokeSource{
+		posts: []post{{ID: "9500", Author: "史诗级韭菜", PubTS: base.Add(-48 * time.Hour).Unix(), Text: "seed", Ready: true}},
+	}
+	a, _ := newSmokeApp(t, src, h.feishu, base)
+	spy := newSLIMetricsSpy()
+	a.setMetrics(spy)
+	a.AsyncDelivery = true
+	a.OutboxPollInterval = 15 * time.Millisecond
+
+	if err := a.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	src.posts = []post{
+		{ID: "9501", Author: "史诗级韭菜", PubTS: base.Add(time.Minute).Unix(), Text: "outbox async smoke", Ready: true},
+		src.posts[0],
+	}
+	a.Now = func() time.Time { return base.Add(2 * time.Minute) }
+
+	workerCtx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.runOutboxWorker(workerCtx)
+	}()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	if err := a.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		spy.mu.Lock()
+		del := spy.delivery["new:delivered"]
+		spy.mu.Unlock()
+		if h.count() == 1 && del == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if h.count() != 1 {
+		t.Fatalf("expected 1 async delivered card, got %d", h.count())
+	}
+	spy.mu.Lock()
+	defer spy.mu.Unlock()
+	if spy.delivery["new:delivered"] != 1 {
+		t.Fatalf("expected delivery_total{new,delivered}=1, got %+v", spy.delivery)
+	}
+	if spy.polls["anonymous:ok"] < 2 {
+		t.Fatalf("expected poll_total{anonymous,ok}>=2, got %+v", spy.polls)
+	}
+}

@@ -1,6 +1,15 @@
 ## [Unreleased]
 
 ### 新增与优化
+- **SQLite WAL 事务性 Outbox + 异步投递 Worker + 死信队列（DLQ）与非阻塞降级（`internal/monitor/outbox.go`、`internal/monitor/store.go`、`internal/monitor/service.go`）**：
+  - 新增持久化 `outbox_events` 表（幂等 `event_key`、`pending/delivering/delivered/dead_letter` 状态机、指数退避重试与死信隔离），启动自动迁移旧 `outbox` 表并将崩溃遗留的 `delivering` 行恢复为 `pending`，零丢数且不重复推送。
+  - 采集循环与飞书投递彻底解耦：后台异步 worker 并发消费 `outbox_events`，飞书 429/5xx/超时永不阻塞 B 站空间动态轮询；置顶评论补全增加紧界超时与优雅降级，避免拖慢或丢弃主动态。
+- **数据完整性 SLI Prometheus 埋点与 `/status` 汇总（`internal/observability/telemetry.go`、`internal/monitor/metrics.go`）**：
+  - 新增 `dynamic_monitor_delivery_total{kind,status}`、`dynamic_monitor_outbox_depth{state}`、`dynamic_monitor_blind_spot_seconds`、`dynamic_monitor_poll_total{source,outcome}` 指标，并在 `/status` 暴露 `dead_letter` 与 `blind_spot_seconds`。
+- **完整后端测试金字塔（契约 / 边界与故障注入 / 性能基准 / 安全脱敏）**：
+  - 新增 `outbox_test.go`、`contract_test.go`、`internal/trpchost/contract_test.go`、`edge_cases_test.go`、`bench_test.go`、`security_test.go` 及 `TestSmoke_OutboxAsyncDeliveryAndSLI`。
+
+### 历史变更
 - **置顶评论卡片结构化引用升级（`internal/monitor/card.go`）**：
   - 置顶评论正文独立突出展示，评论者与互动统计精简为单行 `👤 <作者> · 👍 N · 💬 M`，自动省略 `0` 计数（不再出现 `💬 0` 噪音）。
   - 复用与转发卡片一致的 `<hr>` + 结构化 `**所属动态：**` 引用块（包含原动态标题/类型徽章、最多 140 字正文摘要与原动态发布时间），无需向上翻屏即可快速定位评论上下文。
