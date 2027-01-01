@@ -24,3 +24,12 @@ transcript:
   enabled: false
   target: "ip://127.0.0.1:19049"
   timeout_seconds: 15
+# 可选。默认关闭（走本地 SQLite WAL Outbox 直投）；开启后启用 SQLite Outbox -> NATS JetStream -> Durable Consumer / DLQ。
+mq:
+  enabled: false
+  nats_url: "nats://127.0.0.1:4222"
+  stream: "BILI_DYNAMIC"
+  subject: "bili.dynamic.events"
+  dlq_subject: "bili.dlq.dynamic"
+  durable: "dynamic-feishu-deliverer"
+  max_deliver: 5

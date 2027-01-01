@@ -39,6 +39,9 @@ type Status struct {
 	LastDuration     string    `json:"last_duration,omitempty"`
 	EmptyListStreak  int       `json:"empty_list_streak,omitempty"`
 	EmptyListSince   time.Time `json:"empty_list_since,omitempty"`
+	MQEnabled        bool      `json:"mq_enabled"`
+	MQConnected      bool      `json:"mq_connected"`
+	MQStream         string    `json:"mq_stream,omitempty"`
 }
 
 type app struct {
@@ -63,6 +66,7 @@ type app struct {
 
 	outboxMu   sync.Mutex
 	outboxWake chan struct{}
+	mqBridge   *natsMQBridge
 
 	mu    sync.Mutex
 	state Status
@@ -224,6 +228,8 @@ func (a *app) initState(cfg Config, st *store, tracked int) {
 		WaitSeconds: int(cfg.Interval / time.Second),
 		PID:         os.Getpid(),
 		Running:     true,
+		MQEnabled:   cfg.MQ.Enabled,
+		MQStream:    cfg.MQ.Stream,
 	}
 	if n, err := st.Pending(); err == nil {
 		a.state.Pending = n
@@ -255,6 +261,15 @@ func (a *app) Loop(ctx context.Context) error {
 	a.recoverOutboxOnStart()
 	a.AsyncDelivery = true
 	workerCtx, stopWorker := context.WithCancel(ctx)
+	if a.Config.MQ.Enabled {
+		bridge := newNATSMQBridge(a, a.Config.MQ)
+		a.mqBridge = bridge
+		bridge.Start(workerCtx)
+		defer func() {
+			bridge.Close()
+			a.mqBridge = nil
+		}()
+	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -879,6 +894,9 @@ func (a *app) note(err error, wait time.Duration) {
 	a.state.Interval = int(a.Config.Interval / time.Second)
 	a.state.Webhook = a.Config.Webhook != ""
 	a.state.ImageUpload = a.Config.AppID != "" && a.Config.AppSecret != ""
+	a.state.MQEnabled = a.Config.MQ.Enabled
+	a.state.MQStream = a.Config.MQ.Stream
+	a.state.MQConnected = a.mqBridge != nil && a.mqBridge.Connected()
 	if a.Store != nil {
 		if pending, delivering, deadLetter, cntErr := a.Store.OutboxCounts(); cntErr == nil {
 			a.state.Pending = pending + delivering

@@ -56,6 +56,8 @@ type Telemetry struct {
 	outboxDepth      *prometheus.GaugeVec
 	blindSpotSeconds prometheus.Gauge
 	pollTotal        *prometheus.CounterVec
+	mqConnected      prometheus.Gauge
+	mqMessages       *prometheus.CounterVec
 	startTime        prometheus.Gauge
 
 	mu sync.Mutex
@@ -182,6 +184,14 @@ func (t *Telemetry) initBusinessMetrics() {
 		Name: "dynamic_monitor_poll_total",
 		Help: "Total feed poll outcomes by source and outcome (ok, empty_feed, error, risk_control).",
 	}, []string{"source", "outcome"})
+	t.mqConnected = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dynamic_monitor_mq_connected",
+		Help: "Whether NATS JetStream MQ is connected (1=connected, 0=disconnected).",
+	})
+	t.mqMessages = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "dynamic_monitor_mq_messages_total",
+		Help: "Total NATS JetStream MQ messages by direction (publish, consume) and status (ok, retry, dlq, error).",
+	}, []string{"direction", "status"})
 	t.Registry.MustRegister(
 		t.publishToPush,
 		t.pollDuration,
@@ -201,6 +211,8 @@ func (t *Telemetry) initBusinessMetrics() {
 		t.outboxDepth,
 		t.blindSpotSeconds,
 		t.pollTotal,
+		t.mqConnected,
+		t.mqMessages,
 	)
 }
 
@@ -264,6 +276,17 @@ func (t *Telemetry) preinitSeries() {
 		for _, out := range []string{"ok", "empty_feed", "error", "risk_control"} {
 			t.pollTotal.WithLabelValues(src, out)
 		}
+	}
+	t.mqConnected.Set(0)
+	for _, pair := range [][2]string{
+		{"publish", "ok"},
+		{"publish", "error"},
+		{"consume", "ok"},
+		{"consume", "retry"},
+		{"consume", "dlq"},
+		{"consume", "error"},
+	} {
+		t.mqMessages.WithLabelValues(pair[0], pair[1])
 	}
 }
 
@@ -431,6 +454,26 @@ func (t *Telemetry) IncPoll(source, outcome string) {
 	t.pollTotal.WithLabelValues(source, outcome).Inc()
 }
 
+// SetMQConnected updates the NATS JetStream connection gauge.
+func (t *Telemetry) SetMQConnected(connected bool) {
+	if t == nil {
+		return
+	}
+	if connected {
+		t.mqConnected.Set(1)
+		return
+	}
+	t.mqConnected.Set(0)
+}
+
+// IncMQMessage records a NATS JetStream publish or consume outcome.
+func (t *Telemetry) IncMQMessage(direction, status string) {
+	if t == nil {
+		return
+	}
+	t.mqMessages.WithLabelValues(direction, status).Inc()
+}
+
 // Report updates gauges from a status snapshot. Secret-bearing fields are ignored.
 func (t *Telemetry) Report(s monitor.Status) {
 	if t == nil {
@@ -449,6 +492,11 @@ func (t *Telemetry) Report(s monitor.Status) {
 	t.pending.Set(float64(s.Pending))
 	t.outboxDepth.WithLabelValues("pending").Set(float64(s.Pending))
 	t.outboxDepth.WithLabelValues("dead_letter").Set(float64(s.DeadLetter))
+	if s.MQConnected {
+		t.mqConnected.Set(1)
+	} else {
+		t.mqConnected.Set(0)
+	}
 	t.tracked.Set(float64(s.Tracked))
 	if !s.LastPoll.IsZero() {
 		t.lastPoll.Set(float64(s.LastPoll.Unix()))

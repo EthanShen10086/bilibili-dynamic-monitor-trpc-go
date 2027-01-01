@@ -1,6 +1,11 @@
 ## [Unreleased]
 
 ### 新增与优化
+- **NATS JetStream 轻量 MQ 接入（`SQLite Outbox → NATS JetStream → Durable Consumer / DLQ`）**：
+  - 新增可选 `mq:` 配置段（`internal/monitor/config.go`、`config.yaml`），默认关闭向后兼容；开启后由 SQLite WAL Outbox 原子落盘并携带 `Nats-Msg-Id` 幂等去重键发布至 JetStream `BILI_DYNAMIC` Stream（`bili.dynamic.events`），由持久化消费者（`dynamic-feishu-deliverer`）按指数退避重试投递飞书，超限自动转入死信主题 `bili.dlq.dynamic` 并同步标记 SQLite `dead_letter`。
+  - NATS 临时不可用或重启时，事件安全滞留本地 SQLite Outbox（零丢数、不误入死信），重连后自动续传。
+  - 新增 Prometheus 指标 `dynamic_monitor_mq_connected` 与 `dynamic_monitor_mq_messages_total{direction,status}`，并在 `/status` 暴露 `mq_enabled`、`mq_connected`、`mq_stream`。
+  - 新增基于进程内嵌入式 `nats-server` 的 `TestSmoke_NATSJetStreamOutboxDeliveryAndDLQ` 与 `TestEdge_NATSOutageFallbackAndRecovery` 端到端测试（零外部 CI 依赖）。
 - **SQLite WAL 事务性 Outbox + 异步投递 Worker + 死信队列（DLQ）与非阻塞降级（`internal/monitor/outbox.go`、`internal/monitor/store.go`、`internal/monitor/service.go`）**：
   - 新增持久化 `outbox_events` 表（幂等 `event_key`、`pending/delivering/delivered/dead_letter` 状态机、指数退避重试与死信隔离），启动自动迁移旧 `outbox` 表并将崩溃遗留的 `delivering` 行恢复为 `pending`，零丢数且不重复推送。
   - 采集循环与飞书投递彻底解耦：后台异步 worker 并发消费 `outbox_events`，飞书 429/5xx/超时永不阻塞 B 站空间动态轮询；置顶评论补全增加紧界超时与优雅降级，避免拖慢或丢弃主动态。
