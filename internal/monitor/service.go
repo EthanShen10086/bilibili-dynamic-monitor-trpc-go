@@ -40,16 +40,17 @@ type Status struct {
 }
 
 type app struct {
-	Config     Config
-	Store      *store
-	Source     source
-	Send       sender
-	Transcript transcriptSubmitter
-	Metrics    Metrics
-	Policy     *adaptivePolicy
-	Now        func() time.Time
-	RandFloat  func() float64
-	Delay      time.Duration
+	Config       Config
+	Store        *store
+	Source       source
+	AuthFallback *authFallbackManager
+	Send         sender
+	Transcript   transcriptSubmitter
+	Metrics      Metrics
+	Policy       *adaptivePolicy
+	Now          func() time.Time
+	RandFloat    func() float64
+	Delay        time.Duration
 
 	mu    sync.Mutex
 	state Status
@@ -59,6 +60,9 @@ func (a *app) setMetrics(m Metrics) {
 	a.Metrics = m
 	if bc, ok := a.Source.(*biliClient); ok {
 		bc.Metrics = m
+	}
+	if a.AuthFallback != nil {
+		a.AuthFallback.SetMetrics(m)
 	}
 	if f, ok := a.Send.(feishu); ok {
 		f.Metrics = m
@@ -107,9 +111,9 @@ func prepare(root string) (*app, error) {
 		logClose(st.Close())
 		return nil, err
 	}
-	bc := newBiliClient(buvid, cfg.SessData)
+	// Primary client is strictly anonymous (no SESSDATA / UserCookie).
+	bc := newBiliClient(buvid, "")
 	bc.Buvid4 = buvid4
-	bc.UserCookie = cfg.Cookie
 	bc.syncJarCookies()
 	bc.OnSessionPersist = func(b3, b4 string) {
 		if b3 != "" {
@@ -126,13 +130,32 @@ func prepare(root string) (*app, error) {
 	bc.OnSessionEvent = func(event string, details map[string]any) {
 		Event(cfg.Root, event, details)
 	}
+
+	var authSource source
+	var checkCookie cookieInfoChecker
+	if cfg.SessData != "" || cfg.Cookie != "" {
+		authBC := newBiliClient(buvid, cfg.SessData)
+		authBC.Buvid4 = buvid4
+		authBC.UserCookie = cfg.Cookie
+		authBC.NoRiskRetry = true
+		authBC.syncJarCookies()
+		authBC.OnSessionEvent = func(event string, details map[string]any) {
+			Event(cfg.Root, "auth_"+event, details)
+		}
+		authSource = authBC
+		checkCookie = authBC.CheckCookieInfo
+	}
+
 	a := &app{
 		Config: cfg,
 		Store:  st,
 		Source: bc,
-		Send:   feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret, Cache: st},
-		Now:    time.Now,
-		Delay:  450 * time.Millisecond,
+		AuthFallback: newAuthFallbackManager(authSource, checkCookie, time.Now, func(event string, details map[string]any) {
+			Event(cfg.Root, event, details)
+		}),
+		Send:  feishu{Webhook: cfg.Webhook, Secret: cfg.Secret, AppID: cfg.AppID, AppSecret: cfg.AppSecret, Cache: st},
+		Now:   time.Now,
+		Delay: 450 * time.Millisecond,
 	}
 	if cfg.TranscriptEnabled {
 		a.Transcript = newTRPCTranscriptClient(cfg)
@@ -262,15 +285,38 @@ func (a *app) fetchList(ctx context.Context) ([]post, error) {
 	if err != nil {
 		Event(a.Config.Root, "list_failed", map[string]any{"reason": safeLogReason(err)})
 		if isEmptyFeedError(err) {
-			a.bumpEmptyListStreak()
+			streak := a.bumpEmptyListStreak()
+			if fbItems, ok := a.tryAuthFallback(ctx, streak); ok {
+				a.clearEmptyListStreak()
+				a.recordFeedOutcome(false)
+				Event(a.Config.Root, "list_ok", map[string]any{"count": len(fbItems), "source": "auth_fallback"})
+				return fbItems, nil
+			}
 			a.recordFeedOutcome(true)
 		}
 		return nil, err
 	}
 	a.clearEmptyListStreak()
 	a.recordFeedOutcome(false)
-	Event(a.Config.Root, "list_ok", map[string]any{"count": len(items)})
+	Event(a.Config.Root, "list_ok", map[string]any{"count": len(items), "source": "anonymous"})
 	return items, nil
+}
+
+func (a *app) tryAuthFallback(ctx context.Context, emptyStreak int) ([]post, bool) {
+	if a.AuthFallback == nil || !a.AuthFallback.Enabled() {
+		return nil, false
+	}
+	a.mu.Lock()
+	lastListOK := a.state.LastListOK
+	a.mu.Unlock()
+	if !a.AuthFallback.ShouldTrigger(emptyStreak, lastListOK) {
+		return nil, false
+	}
+	items, outcome, err := a.AuthFallback.TryList(ctx, a.Config.Mid)
+	if err != nil || outcome != "ok" {
+		return nil, false
+	}
+	return items, true
 }
 
 func (a *app) recordFeedOutcome(emptyFeed bool) {
@@ -300,6 +346,9 @@ func (a *app) Poll(ctx context.Context) error {
 	}()
 	if err := a.keepOldOnce(); err != nil {
 		return err
+	}
+	if a.AuthFallback != nil {
+		a.AuthFallback.MaybeCheckHealth(ctx)
 	}
 	items, listErr := a.fetchList(ctx)
 	boot, err := a.Store.Meta("bootstrapped")
@@ -361,7 +410,7 @@ func (a *app) updatePollState(tracked int, listOK bool, hi pollHighlight) {
 	}
 }
 
-func (a *app) bumpEmptyListStreak() {
+func (a *app) bumpEmptyListStreak() int {
 	a.mu.Lock()
 	if a.state.EmptyListStreak == 0 {
 		a.state.EmptyListSince = a.now()
@@ -377,6 +426,7 @@ func (a *app) bumpEmptyListStreak() {
 			"since":  since.UTC().Format(time.RFC3339),
 		})
 	}
+	return streak
 }
 
 func (a *app) clearEmptyListStreak() {

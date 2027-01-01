@@ -16,7 +16,9 @@
 make build
 cp .env.example .env
 
-> B 站请求默认使用 Chrome `uTLS` TLS 指纹模拟（HTTP/1.1 ALPN），并保持长期稳定设备指纹（`buvid3`/`buvid4`/`bili_ticket` 仅在真实 TTL 过期或硬风控 `-352`/`412` 且满足 ≥30 分钟冷却时刷新，`empty_feed` 软风控不再高频换指纹）。若需彻底消除匿名 `empty_feed`，可在本地 `.env`（`chmod 600`）配置只读小号 `BILIBILI_SESSDATA`。
+> B 站请求默认使用 **纯匿名优先** 的 Chrome `uTLS` TLS 指纹模拟（HTTP/1.1 ALPN）与长期稳定设备指纹（`buvid3`/`buvid4`/`bili_ticket` 仅在真实 TTL 过期或硬风控 `-352`/`412` 且满足 ≥30 分钟冷却时刷新）。在本地 `.env`（`chmod 600`）配置 `BILIBILI_SESSDATA` 后，日常轮询、详情和置顶仍全部走匿名隔离会话；仅当匿名连续遇到 `empty_feed`（≥2 次）或距上次 `list_ok` ≥150 秒时，才由独立 CookieJar 的登录态客户端触发**单次按需兜底**，并受严格账号安全护栏约束（最小冷却 ≥180 秒、滚动 60 分钟上限 ≤12 次、遇到 `-101`/`-352`/`-412`/`412`/`403`/`429` 立即熔断 1–6 小时并切回匿名绝不重试）。
+>
+> **关于 B 站登录态健康探测与自动刷新说明**：仅配置 `BILIBILI_SESSDATA` 时，服务会在启动时及每 12 小时低频只读调用一次 `passport.bilibili.com/x/passport-login/web/cookie/info` 探测过期与续期提示（暴露 `dynamic_monitor_sessdata_status` 与 `dynamic_monitor_auth_fallback_total` 指标）；而 B 站官方完整的 Cookie 自动刷新流程（`/x/passport-login/web/cookie/refresh` + `/confirm/refresh`）除 `SESSDATA` 外还必须同时提供 `bili_jct` 与 `ac_time_value`（`refresh_token`），因此仅凭 `SESSDATA` 无法自动续期，指标变为 `2`（建议刷新）或 `-1`（已过期）时手动更新 `.env` 即可。
 chmod 600 .env
 # 在「史诗级韭菜」群添加自定义机器人，打开签名校验，把地址和密钥写入 .env
 # 配图预览还要把飞书自建应用的 FEISHU_APP_ID 和 FEISHU_APP_SECRET 写入 .env
