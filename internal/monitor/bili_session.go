@@ -255,6 +255,21 @@ func (c *biliClient) ensureSession(ctx context.Context) {
 	c.refreshSessionWork(ctx, needSPI, needTicket, reason)
 }
 
+// proactiveRefresh renews the anonymous buvid3/buvid4/bili_ticket session when
+// the AIMD risk governor detects a soft-risk spike, respecting the normal
+// session refresh cooldown so Bilibili is not hammered.
+func (c *biliClient) proactiveRefresh(ctx context.Context) {
+	now := c.now()
+	c.mu.Lock()
+	if !c.lastSessionRefresh.IsZero() && now.Sub(c.lastSessionRefresh) < c.sessionCooldown() {
+		c.mu.Unlock()
+		return
+	}
+	c.lastSessionRefresh = now
+	c.mu.Unlock()
+	c.refreshSessionWork(ctx, true, true, "risk_governor")
+}
+
 func (c *biliClient) onRiskEvent(ctx context.Context, reason string) {
 	now := c.now()
 	c.mu.Lock()

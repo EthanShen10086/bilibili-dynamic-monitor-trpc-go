@@ -107,3 +107,31 @@ func jitterDuration(base time.Duration, fraction, unit float64) time.Duration {
 	}
 	return out
 }
+
+const (
+	// blindSpotCeiling is the timeliness red line (Blind Spot > 5m alert).
+	blindSpotCeiling = 300 * time.Second
+	// blindSpotSafetyMargin leaves room for the next poll itself to finish
+	// before the ceiling.
+	blindSpotSafetyMargin = 30 * time.Second
+	// minRiskRescueWait keeps a polite pause towards Bilibili even when the
+	// blind-spot deadline is already close.
+	minRiskRescueWait = 30 * time.Second
+)
+
+// capRiskBackoffWait shortens a hard-risk backoff sleep so the next poll starts
+// before lastListOK + blindSpotCeiling - blindSpotSafetyMargin, but never below
+// minRiskRescueWait. It never lengthens the wait.
+func capRiskBackoffWait(wait time.Duration, lastListOK, now time.Time) time.Duration {
+	if lastListOK.IsZero() {
+		return wait
+	}
+	remaining := lastListOK.Add(blindSpotCeiling - blindSpotSafetyMargin).Sub(now)
+	if remaining < minRiskRescueWait {
+		remaining = minRiskRescueWait
+	}
+	if wait > remaining {
+		return remaining
+	}
+	return wait
+}

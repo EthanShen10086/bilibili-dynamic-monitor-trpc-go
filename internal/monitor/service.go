@@ -53,6 +53,7 @@ type app struct {
 	Transcript         transcriptSubmitter
 	Metrics            Metrics
 	Policy             *adaptivePolicy
+	Governor           *riskGovernor
 	Now                func() time.Time
 	RandFloat          func() float64
 	Delay              time.Duration
@@ -296,6 +297,9 @@ func (a *app) Loop(ctx context.Context) error {
 		err := a.Poll(ctx)
 		baseWait = a.nextWait(err, baseWait)
 		sleepWait = jitterWait(baseWait, err, a.randUnit())
+		sleepWait = a.capRiskBackoffForFallback(err, sleepWait)
+		sleepWait = a.capFailureWaitForBlindSpot(err, sleepWait)
+		sleepWait = a.capGovernedSuccessWait(err, sleepWait)
 		a.note(err, sleepWait)
 		if ctx.Err() != nil {
 			return nil
@@ -303,8 +307,52 @@ func (a *app) Loop(ctx context.Context) error {
 	}
 }
 
+// capGovernedSuccessWait keeps the jittered quiet-hours / governor success
+// interval from exceeding the 210s governed ceiling.
+func (a *app) capGovernedSuccessWait(err error, wait time.Duration) time.Duration {
+	if err != nil {
+		return wait
+	}
+	if wait > maxGovernedInterval && a.effectivePollInterval() <= maxGovernedInterval {
+		return maxGovernedInterval
+	}
+	return wait
+}
+
+// capFailureWaitForBlindSpot bounds the sleep after ANY failed poll (including
+// empty_feed, whose cooldown may stretch to the quiet-hours/governor interval)
+// so the retry starts before lastListOK + 300s - margin. Without it a 195-210s
+// overnight interval followed by one failed poll could push the blind spot
+// past the 5-minute ceiling.
+func (a *app) capFailureWaitForBlindSpot(err error, wait time.Duration) time.Duration {
+	if err == nil {
+		return wait
+	}
+	a.mu.Lock()
+	lastListOK := a.state.LastListOK
+	a.mu.Unlock()
+	return capRiskBackoffWait(wait, lastListOK, a.now())
+}
+
+// capRiskBackoffForFallback caps a hard-risk backoff sleep when a healthy
+// SESSDATA fallback exists, so the exponential backoff (which can reach
+// 4-5+ minutes) cannot push blind_spot_seconds past the 300s ceiling before
+// the fallback gets another chance.
+func (a *app) capRiskBackoffForFallback(err error, wait time.Duration) time.Duration {
+	if err == nil || isEmptyFeedError(err) || !isAuthRiskError(err) {
+		return wait
+	}
+	if a.AuthFallback == nil || !a.AuthFallback.RescueAvailable() {
+		return wait
+	}
+	a.mu.Lock()
+	lastListOK := a.state.LastListOK
+	a.mu.Unlock()
+	return capRiskBackoffWait(wait, lastListOK, a.now())
+}
+
 func (a *app) nextWait(err error, wait time.Duration) time.Duration {
-	return nextBackoffWait(a.policy().Interval(), err, wait)
+	return nextBackoffWait(a.effectivePollInterval(), err, wait)
 }
 
 type pollHighlight struct {
@@ -352,10 +400,27 @@ func (a *app) fetchList(ctx context.Context) ([]post, error) {
 			if fbItems, ok := a.tryAuthFallback(ctx, streak); ok {
 				a.clearEmptyListStreak()
 				a.recordFeedOutcome(false)
+				// The anonymous path was still soft/hard risk; count it for the governor.
+				a.observeGovernor(ctx, true)
 				Event(a.Config.Root, "list_ok", map[string]any{"count": len(fbItems), "source": "auth_fallback"})
 				return fbItems, nil
 			}
 			a.recordFeedOutcome(true)
+			a.observeGovernor(ctx, true)
+		} else if isAuthRiskError(err) {
+			a.observeGovernor(ctx, true)
+			// Anonymous hard risk (-352 after the session-refresh retry, 412, ...)
+			// must not fall straight into a multi-minute exponential backoff while a
+			// healthy SESSDATA fallback is available. Try one guarded authenticated
+			// list immediately, exactly like an empty_feed rescue.
+			if fbItems, ok := a.tryRiskAuthFallback(ctx); ok {
+				a.clearEmptyListStreak()
+				a.recordFeedOutcome(false)
+				// The anonymous path was still soft/hard risk; count it for the governor.
+				a.observeGovernor(ctx, true)
+				Event(a.Config.Root, "list_ok", map[string]any{"count": len(fbItems), "source": "auth_fallback", "reason": "risk_control"})
+				return fbItems, nil
+			}
 		}
 		return nil, err
 	}
@@ -364,6 +429,7 @@ func (a *app) fetchList(ctx context.Context) ([]post, error) {
 	}
 	a.clearEmptyListStreak()
 	a.recordFeedOutcome(false)
+	a.observeGovernor(ctx, false)
 	Event(a.Config.Root, "list_ok", map[string]any{"count": len(items), "source": "anonymous"})
 	return items, nil
 }
@@ -376,6 +442,34 @@ func (a *app) tryAuthFallback(ctx context.Context, emptyStreak int) ([]post, boo
 	lastListOK := a.state.LastListOK
 	a.mu.Unlock()
 	if !a.AuthFallback.ShouldTrigger(emptyStreak, lastListOK) {
+		return nil, false
+	}
+	items, outcome, err := a.AuthFallback.TryList(ctx, a.Config.Mid)
+	if err != nil || outcome != "ok" {
+		if a.Metrics != nil {
+			pollOutcome := classifyPollOutcome(err)
+			if outcome == "empty_feed" {
+				pollOutcome = "empty_feed"
+			} else if outcome == "risk_blocked" {
+				pollOutcome = "risk_control"
+			}
+			a.Metrics.IncPoll("auth_fallback", pollOutcome)
+		}
+		return nil, false
+	}
+	if a.Metrics != nil {
+		a.Metrics.IncPoll("auth_fallback", "ok")
+	}
+	return items, true
+}
+
+// tryRiskAuthFallback attempts one SESSDATA fallback after an unrecovered
+// anonymous hard-risk error. Account-safety guardrails (circuit breaker,
+// cooldown, hourly budget) are still enforced by TryList. Unlike empty_feed,
+// a single hard-risk failure is enough to trigger: the anonymous path has
+// already exhausted its own session-refresh retry.
+func (a *app) tryRiskAuthFallback(ctx context.Context) ([]post, bool) {
+	if a.AuthFallback == nil || !a.AuthFallback.Enabled() || !a.AuthFallback.RescueAvailable() {
 		return nil, false
 	}
 	items, outcome, err := a.AuthFallback.TryList(ctx, a.Config.Mid)

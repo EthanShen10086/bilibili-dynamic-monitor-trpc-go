@@ -36,6 +36,17 @@ type Config struct {
 	TranscriptTimeout  time.Duration
 	TranscriptToken    string
 	MQ                 MQConfig
+	QuietHours         QuietHoursConfig
+}
+
+// QuietHoursConfig slows anonymous polling overnight (Asia/Shanghai by default)
+// to cut request volume while staying under the 5-minute timeliness ceiling.
+type QuietHoursConfig struct {
+	Enabled  bool
+	Location *time.Location
+	StartMin int // minutes after local midnight
+	EndMin   int
+	Interval time.Duration
 }
 
 // MQConfig configures optional NATS JetStream delivery on top of SQLite Outbox.
@@ -88,6 +99,13 @@ type fileConfig struct {
 		Token      string `yaml:"token"`
 		TLSCAFile  string `yaml:"tls_ca_file"`
 	} `yaml:"mq"`
+	QuietHours struct {
+		Enabled         *bool  `yaml:"enabled"`
+		Timezone        string `yaml:"timezone"`
+		Start           string `yaml:"start"`
+		End             string `yaml:"end"`
+		IntervalSeconds int    `yaml:"interval_seconds"`
+	} `yaml:"quiet_hours"`
 }
 
 func checkEnvPerm(root string) error {
@@ -254,6 +272,10 @@ func LoadConfig(root string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	quietCfg, err := resolveQuietHours(f.QuietHours.Enabled, f.QuietHours.Timezone, f.QuietHours.Start, f.QuietHours.End, f.QuietHours.IntervalSeconds)
+	if err != nil {
+		return Config{}, err
+	}
 	mqCfg, err := resolveMQConfig(f, appEnv)
 	if err != nil {
 		return Config{}, err
@@ -291,6 +313,7 @@ func LoadConfig(root string) (Config, error) {
 		TranscriptTimeout:  transcriptTimeout,
 		TranscriptToken:    strings.TrimSpace(os.Getenv("TRANSCRIPT_API_TOKEN")),
 		MQ:                 mqCfg,
+		QuietHours:         quietCfg,
 	}, nil
 }
 
