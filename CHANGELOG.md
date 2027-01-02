@@ -1,3 +1,7 @@
+## 2027-01-02（缩短默认夜间静默时段）
+
+- 默认 `quiet_hours` 结束时间由 `07:00` 提前到 `05:00`，默认静默时段为 `Asia/Shanghai` **01:30–05:00**，05:00 起恢复正常轮询间隔；同步更新 `config.example.yaml`、`README.md` 与 `TestQuietHours_*`。
+
 ## 2027-01-02 (-352 SESSDATA 兜底、盲区退避上限、自愈 -352 指标拆分、夜间静默时段与 AIMD 风控调节)
 
 - **匿名硬风控立即走 SESSDATA 兜底（`internal/monitor/service.go`、`internal/monitor/auth_fallback.go`）**：

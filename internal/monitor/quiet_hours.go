@@ -10,7 +10,7 @@ import (
 const (
 	defaultQuietHoursTimezone = "Asia/Shanghai"
 	defaultQuietHoursStart    = "01:30"
-	defaultQuietHoursEnd      = "07:00"
+	defaultQuietHoursEnd      = "05:00"
 	defaultQuietHoursInterval = 195 * time.Second
 	maxQuietHoursInterval     = 210 * time.Second
 	minQuietHoursInterval     = 60 * time.Second

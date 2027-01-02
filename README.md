@@ -121,6 +121,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/monitor-linux-amd64 ./cmd
 - 最新 3 条即使摘要没变，也每 3 分钟回读一次详情，避免只改了后半段却漏掉。
 - 自动通过 `/x/frontend/finger/spi` 与 `GenWebTicket` 维护持久化浏览器会话（`buvid3`/`buvid4`/`b_nut`/`bili_ticket` + `cookiejar` + Chrome-on-macOS 一致请求头），轮询自带 ±12% 自然抖动与 300–600ms 请求间隔。
 - `empty_feed` 软风控采用 **<=180s（3 分钟）硬上限**退避（`75s → 110s → 150s → 上限 180s`，±10% 抖动且绝不超过 180s），并配合近 20 次轮询滑动窗口自适应调速（基础周期在 `60s → 75s → 90s → 上限 110s` 间平滑调节，恢复后自动回落 `60s`），通过 `dynamic_monitor_adaptive_interval_seconds` 与 `dynamic_monitor_policy_advisory{reason="need_sessdata"}` 暴露策略状态；明确硬风控（HTTP 412/429、业务 -412/-352 等）指数退避最长 15 分钟。
+- 夜间静默时段默认开启：`Asia/Shanghai` **01:30–05:00** 将轮询间隔放缓到约 195 秒（含抖动不超过 210 秒），05:00 起恢复正常轮询；可通过 `config.yaml` 的 `quiet_hours` 关闭或调整，参见 `config.example.yaml`。
 - 业务健康检查（`/healthz`）对 4 分钟内的瞬时 `empty_feed` 保持 `HEALTHY`（防止频繁抖动），超过 4 分钟无有效 `list_ok` 或任意硬错误（`412`/`-352`/飞书/DB）立即转 `UNHEALTHY`。
 - 可选：在 `.env` 里配置 `BILIBILI_SESSDATA` 或 `BILIBILI_COOKIE` 作为自定义 Cookie（自动与会话指纹合并，不会被覆盖）；默认匿名自动引导会话。
 - 发送失败会留在本地队列里，下次轮询继续发，不会把同一条记成已经通知。
