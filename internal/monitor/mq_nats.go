@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
+	"github.com/EthanShen10086/bilibili-common-go/natsutil"
 	"github.com/nats-io/nats.go"
 )
 
@@ -79,37 +77,17 @@ func (b *natsMQBridge) Start(parent context.Context) {
 }
 
 func isDefaultLiveNATSURL(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if s == "" {
+	if strings.TrimSpace(raw) == "" {
 		return true
 	}
-	if !strings.Contains(s, "://") {
-		s = "nats://" + s
-	}
-	u, err := url.Parse(s)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	port := u.Port()
-	if port == "" {
-		port = "4222"
-	}
-	if port != "4222" {
-		return false
-	}
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return natsutil.IsDefaultLiveNATSURL(raw)
 }
 
 func checkTestLiveNATSGuard(raw string) error {
-	if testing.Testing() && isDefaultLiveNATSURL(raw) {
-		return fmt.Errorf("refusing to connect to default live NATS URL %q during go test; use an ephemeral embedded test server port", raw)
+	if strings.TrimSpace(raw) == "" {
+		return natsutil.CheckTestLiveNATSGuard("nats://127.0.0.1:4222")
 	}
-	return nil
+	return natsutil.CheckTestLiveNATSGuard(raw)
 }
 
 func (b *natsMQBridge) Close() {
@@ -129,10 +107,9 @@ func (b *natsMQBridge) Close() {
 	// historical messages. Flushing pending ACKs and closing nc after the fetch
 	// loop stops preserves the durable consumer and its ack_floor across restarts.
 	if nc != nil {
-		if err := nc.FlushTimeout(2 * time.Second); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
+		if err := natsutil.SafeClose(nc, 2*time.Second); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
 			Event(b.app.Config.Root, "mq_flush_failed", map[string]any{"reason": safeLogReason(err)})
 		}
-		nc.Close()
 	}
 	b.setConnected(false)
 }
@@ -514,11 +491,7 @@ func (a *app) recordMQDeadLetter(ev outboxEvent, attempts int, sendErr error) {
 }
 
 func buildNATSOptions(cfg MQConfig, onConnected func(bool), onReconnect func()) []nats.Option {
-	opts := []nats.Option{
-		nats.Name("bilibili-dynamic-monitor"),
-		nats.Timeout(defaultMQConnectTimeout),
-		nats.MaxReconnects(-1),
-		nats.ReconnectWait(defaultMQReconnectDelay),
+	extra := []nats.Option{
 		nats.DisconnectErrHandler(func(_ *nats.Conn, _ error) {
 			if onConnected != nil {
 				onConnected(false)
@@ -538,11 +511,24 @@ func buildNATSOptions(cfg MQConfig, onConnected func(bool), onReconnect func()) 
 			}
 		}),
 	}
-	if token := strings.TrimSpace(cfg.Token); token != "" {
-		opts = append(opts, nats.Token(token))
+	ncfg := natsutil.Config{
+		Name:           "bilibili-dynamic-monitor",
+		Token:          strings.TrimSpace(cfg.Token),
+		ConnectTimeout: defaultMQConnectTimeout,
 	}
-	if caFile := strings.TrimSpace(cfg.TLSCAFile); caFile != "" {
-		opts = append(opts, nats.RootCAs(caFile))
+	caFile := strings.TrimSpace(cfg.TLSCAFile)
+	if caFile != "" {
+		ncfg.TLS = true
+		ncfg.TLSCACert = caFile
+	}
+	opts, err := natsutil.DialOptions(ncfg, extra...)
+	if err != nil {
+		ncfg.TLS = false
+		ncfg.TLSCACert = ""
+		fallbackOpts, fbErr := natsutil.DialOptions(ncfg, append(extra, nats.RootCAs(caFile))...)
+		if fbErr == nil {
+			opts = fallbackOpts
+		}
 	}
 	return opts
 }

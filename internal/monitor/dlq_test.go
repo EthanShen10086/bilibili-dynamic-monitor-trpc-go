@@ -181,6 +181,8 @@ mq:
 		t.Fatalf("env override failed: %+v", cfg.MQ)
 	}
 
+	t.Setenv("NATS_AUTH_TOKEN", "")
+	t.Setenv("NATS_TLS_CA_FILE", "")
 	baseOpts := buildNATSOptions(MQConfig{}, nil, nil)
 	authOpts := buildNATSOptions(MQConfig{Token: "tok", TLSCAFile: "/tmp/ca.pem"}, func(bool) {}, func() {})
 	if len(authOpts) != len(baseOpts)+2 {
