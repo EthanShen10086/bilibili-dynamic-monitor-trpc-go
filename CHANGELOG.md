@@ -1,3 +1,8 @@
+## 2027-01-02（Staging 验收闭环与生产发布硬门禁）
+
+- 新增 `scripts/verify-staging.sh`：加载本地 `0600` 权限 `.env.staging`，在隔离临时目录校验 `APP_ENV=staging` 编译与 `check-config`（不触碰生产 `:4222` 与生产库），向测试群发送 HMAC-SHA256 签名验收卡片并写入 `var/.staging-verified-sha`。
+- `scripts/deploy-local.sh` 增加硬门禁：上线前强制校验 `var/.staging-verified-sha` 与 `git rev-parse HEAD` 一致，支持紧急参数 `--emergency-skip-staging`；同步完善 `.gitignore`（`.env.*`）与 `README.md`。
+
 ## 2027-01-02（缩短默认夜间静默时段）
 
 - 默认 `quiet_hours` 结束时间由 `07:00` 提前到 `05:00`，默认静默时段为 `Asia/Shanghai` **01:30–05:00**，05:00 起恢复正常轮询间隔；同步更新 `config.example.yaml`、`README.md` 与 `TestQuietHours_*`。

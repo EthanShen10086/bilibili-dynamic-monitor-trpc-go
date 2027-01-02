@@ -170,3 +170,8 @@ make install-hooks
 - `/metrics` 暴露业务黄金指标、B 站风控（`412`/`403`/`429`/`-352`/`-401`/`-412`/`-509`/`-799`/`empty_feed`）、飞书耗时与图床缓存命中率、进程 RSS/启动时间；默认启用 `512 MiB` 软内存上限（可通过 `GOMEMLIMIT` 覆盖），`var/events.log` 与 `var/monitor.log` 自动按 10 MB / 5 备份 / 14 天轮转清理。
 
 变更记录见 [CHANGELOG.md](CHANGELOG.md)。每次合入 `master` 请同步更新。
+
+## Staging 验收与生产蓝绿发布门禁
+
+- 生产发布前必须先执行 `./scripts/verify-staging.sh`：在隔离临时目录完成 `APP_ENV=staging`（`CGO_ENABLED=0`）编译、`check-config` 环境隔离校验（不触碰生产配置、SQLite 或 NATS `:4222`），并向测试群发送一条 HMAC-SHA256 签名交互卡片，校验通过后写入 `var/.staging-verified-sha`。
+- `./scripts/deploy-local.sh` 内置硬门禁：要求 `var/.staging-verified-sha` 与当前 `git rev-parse HEAD` 一致才允许构建与蓝绿切换；仅在紧急止血时可显式传入 `--emergency-skip-staging` 跳过。
