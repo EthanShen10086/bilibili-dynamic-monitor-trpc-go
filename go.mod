@@ -3,6 +3,7 @@ module github.com/EthanShen10086/bilibili-dynamic-monitor-trpc-go
 go 1.26.12
 
 require (
+	github.com/EthanShen10086/bilibili-common-go v0.1.0
 	github.com/nats-io/nats-server/v2 v2.12.7
 	github.com/nats-io/nats.go v1.56.0
 	github.com/prometheus/client_golang v1.25.0

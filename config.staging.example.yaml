@@ -1,0 +1,42 @@
+# Staging / Dev 环境独立配置模板（配合 APP_ENV=staging 使用）
+# 用法：
+#   1. 在飞书新建一个「B站动态测试群」并添加自定义机器人，将 Webhook 写入 .env 的 STAGING_FEISHU_WEBHOOK
+#   2. 启动独立的测试 NATS 实例（例如 nats-server -js -p 14222 -sd /tmp/nats-staging）
+#   3. 复制本文件为 config.staging.yaml，并用以下命令校验与运行：
+#        APP_ENV=staging CONFIG_FILE=config.staging.yaml ./dist/monitor check-config
+#        APP_ENV=staging CONFIG_FILE=config.staging.yaml ./dist/monitor run
+
+bilibili:
+  mid: 322005137
+  display_name: "测试环境-动态监控"
+  interval_seconds: 60
+  detail_refresh_count: 3
+  detail_refresh_seconds: 180
+  pin_check_count: 8
+  catchup_limit: 5
+
+notification:
+  mode: feishu_group
+  group:
+    # 非 prod 环境强制要求指向独立测试群 Webhook，代码层硬拒绝生产 FEISHU_WEBHOOK
+    webhook_env: STAGING_FEISHU_WEBHOOK
+    secret_env: STAGING_FEISHU_WEBHOOK_SECRET
+
+state:
+  # 与生产 var/state.db 彻底隔离
+  sqlite: var/staging-state.db
+
+transcript:
+  enabled: false
+  target: ip://127.0.0.1:19149
+  timeout_seconds: 15
+
+mq:
+  enabled: true
+  # 非 prod 环境硬拒绝默认生产端口 :4222，必须使用独立测试端口与测试流前缀
+  nats_url: nats://127.0.0.1:14222
+  stream: BILI_STAGING_DYNAMIC
+  subject: bili.staging.dynamic.events
+  dlq_subject: bili.staging.dlq.dynamic
+  durable: dynamic-feishu-deliverer-staging
+  max_deliver: 5

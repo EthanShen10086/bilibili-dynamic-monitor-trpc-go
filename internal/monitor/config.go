@@ -12,6 +12,7 @@ import (
 
 type Config struct {
 	Root               string
+	AppEnv             string
 	Mid                int64
 	DisplayName        string
 	Interval           time.Duration
@@ -160,7 +161,7 @@ func parseCatchupSince(raw string) (time.Time, error) {
 	return since, nil
 }
 
-func resolveMQConfig(f fileConfig) (MQConfig, error) {
+func resolveMQConfig(f fileConfig, appEnv string) (MQConfig, error) {
 	natsURL := strings.TrimSpace(f.MQ.NatsURL)
 	if envURL := strings.TrimSpace(os.Getenv("NATS_URL")); envURL != "" {
 		natsURL = envURL
@@ -180,7 +181,7 @@ func resolveMQConfig(f fileConfig) (MQConfig, error) {
 	return MQConfig{
 		Enabled:    f.MQ.Enabled,
 		NatsURL:    defaultStr(natsURL, "nats://127.0.0.1:4222"),
-		Stream:     defaultStr(strings.TrimSpace(f.MQ.Stream), "BILI_DYNAMIC"),
+		Stream:     resolveStreamForEnv(appEnv, f.MQ.Stream),
 		Subject:    defaultStr(strings.TrimSpace(f.MQ.Subject), "bili.dynamic.events"),
 		DLQSubject: defaultStr(strings.TrimSpace(f.MQ.DLQSubject), "bili.dlq.dynamic"),
 		Durable:    defaultStr(strings.TrimSpace(f.MQ.Durable), "dynamic-feishu-deliverer"),
@@ -208,9 +209,18 @@ func LoadConfig(root string) (Config, error) {
 		return Config{}, err
 	}
 	LoadEnv(root)
-	b, err := os.ReadFile(filepath.Join(root, "config.yaml"))
+	appEnv, err := NormalizeAppEnv(os.Getenv("APP_ENV"))
 	if err != nil {
-		return Config{}, fmt.Errorf("读取 config.yaml: %w", err)
+		return Config{}, err
+	}
+	cfgFile := defaultStr(strings.TrimSpace(os.Getenv("CONFIG_FILE")), "config.yaml")
+	cfgPath := cfgFile
+	if !filepath.IsAbs(cfgPath) {
+		cfgPath = filepath.Join(root, cfgPath)
+	}
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return Config{}, fmt.Errorf("读取 %s: %w", cfgFile, err)
 	}
 	var f fileConfig
 	if err := yaml.Unmarshal(b, &f); err != nil {
@@ -244,12 +254,20 @@ func LoadConfig(root string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	mqCfg, err := resolveMQConfig(f)
+	mqCfg, err := resolveMQConfig(f, appEnv)
 	if err != nil {
+		return Config{}, err
+	}
+	natsCheckURL := ""
+	if mqCfg.Enabled {
+		natsCheckURL = mqCfg.NatsURL
+	}
+	if err := ValidateEnvIsolation(appEnv, natsCheckURL, webhook); err != nil {
 		return Config{}, err
 	}
 	return Config{
 		Root:               root,
+		AppEnv:             appEnv,
 		Mid:                f.Bilibili.Mid,
 		DisplayName:        strings.TrimSpace(f.Bilibili.DisplayName),
 		Interval:           time.Duration(interval) * time.Second,

@@ -1,3 +1,17 @@
+## 2027-01-02 (common-go 接入、APP_ENV 环境硬隔离与本地蓝绿回滚发布)
+
+- **接入公共库 `github.com/EthanShen10086/bilibili-common-go@v0.1.0`**：
+  - `internal/monitor/redact.go` 委托至 `bilibili-common-go/redact`（`RedactText`、`RedactURL`、`RedactError`、`SanitizeDetails`），保留原有包内封装签名以保持 100% 兼容。
+  - `internal/monitor/mq_nats.go` 委托至 `bilibili-common-go/natsutil`（`IsDefaultLiveNATSURL`、`CheckTestLiveNATSGuard`、`SafeClose`、`DialOptions`）。
+  - `internal/observability/rss.go` 委托至 `bilibili-common-go/procutil`（`ProcessRSSBytes`），移除重复的 OS 平台 RSS 实现文件。
+  - `internal/monitor/metrics.go` 委托 B 站风控码分类至 `bilibili-common-go/biliutil`（`IsRiskControl`）。
+- **`APP_ENV`（`dev|staging|prod`）环境硬隔离（`internal/monitor/env_isolation.go`、`internal/monitor/config.go`、`config.staging.example.yaml`）**：
+  - 新增 `APP_ENV` 环境变量支持（默认 `prod`，现有 LaunchAgent 零改动兼容）与 `CONFIG_FILE` 配置文件覆盖。
+  - 新增 `ValidateEnvIsolation(env, natsURL, feishuWebhook)` 硬门禁：非 `prod` 环境下硬拒绝连接默认生产 NATS `:4222`，硬拒绝生产 `FEISHU_WEBHOOK` 或未显式通过 `STAGING_FEISHU_WEBHOOK` 声明的飞书 Webhook，并自动将测试环境流名隔离至 `BILI_STAGING_DYNAMIC`（支持 `MQ_STREAM_PREFIX` / `NATS_STREAM` 覆盖）。
+  - 新增 `config.staging.example.yaml`（专用测试群 Webhook、独立测试 NATS 端口/流与独立 `var/staging-state.db`）及完整单元测试覆盖。
+- **本地蓝绿发布与 `.prev` 自动回滚（`scripts/deploy-local.sh`）**：
+  - 新增 `scripts/deploy-local.sh`：以 `CGO_ENABLED=0` 构建 `dist/monitor.new` → 无发送执行 `check-config` → 备份当前 `dist/monitor` 至 `dist/monitor.prev` → 原子替换 → 重启 `com.ethanshen.bilibili-dynamic-monitor` → 重试探测 `http://127.0.0.1:19039/healthz`；若探活失败自动回滚 `.prev` 并重启服务后以非零状态退出。
+
 ## [Unreleased] - 2027-01-01 (Business Coverage >= 88% & 88% CI Floor)
 - Raised business-package test coverage (`internal/monitor`, `internal/observability`, `internal/trpchost`) from 82.3% to >= 88.8% with real behavioural tests: tRPC host `Run` lifecycle start/graceful shutdown and instance-lock rejection, admin DLQ store-failure 500s, client-disconnect writes, nil/negative-value telemetry guards, Bilibili pinned-comment and cookie-info client branches, outbox error paths on a closed store, Feishu delivery/image failure branches, cookie-refresh atomic `.env` writes, backfill of missing list metadata, forward-origin labels/links, log rotation defaults, and `Loop` with an embedded in-process JetStream server stopping on cancel.
 - All new tests use `t.TempDir()`, mock HTTP servers, a dead local proxy and embedded `nats-server` (`Port: -1`); none touch live Bilibili, Feishu, NATS, `.env` or the local `config.yaml`.

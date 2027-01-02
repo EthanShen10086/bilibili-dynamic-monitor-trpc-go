@@ -15,7 +15,7 @@ func CheckConfig(ctx context.Context, root string, probe bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("mid：%d\n卡片标题：%s\n轮询：%s\n数据库：%s\n", cfg.Mid, cfg.Name(""), cfg.Interval, cfg.SQLitePath)
+	fmt.Printf("环境：%s\nmid：%d\n卡片标题：%s\n轮询：%s\n数据库：%s\n", cfg.AppEnv, cfg.Mid, cfg.Name(""), cfg.Interval, cfg.SQLitePath)
 	if cfg.Webhook == "" {
 		fmt.Println("飞书：还没有 Webhook。把群机器人地址写入 .env 后才能发消息。")
 	} else {

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/EthanShen10086/bilibili-common-go/biliutil"
 )
 
 // Metrics records bounded-cardinality business, risk-control, and delivery telemetry.
@@ -39,7 +41,7 @@ func classifyPollOutcome(err error) string {
 	}
 	var be *biliError
 	if errors.As(err, &be) {
-		if be.Kind == "risk_control" || be.Kind == "rate_limit" || be.Code == -352 || be.Code == 412 || be.Code == -412 {
+		if be.Kind == "risk_control" || be.Kind == "rate_limit" || biliutil.IsRiskControl(0, be.Code) || biliutil.IsRiskControl(be.Code, 0) {
 			return "risk_control"
 		}
 	}
