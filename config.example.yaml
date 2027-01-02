@@ -37,11 +37,11 @@ mq:
   token: ""
   tls_ca_file: ""
 
-# 可选。夜间静默时段自适应轮询：默认开启，Asia/Shanghai 01:30–07:00 将匿名轮询间隔放缓到 195 秒
+# 可选。夜间静默时段自适应轮询：默认开启，Asia/Shanghai 01:30–05:00 将匿名轮询间隔放缓到 195 秒
 # （允许 60–210 秒，抖动后不超过 210 秒），失败后的重试仍受 5 分钟盲区上限约束。
 quiet_hours:
   enabled: true
   timezone: "Asia/Shanghai"
   start: "01:30"
-  end: "07:00"
+  end: "05:00"
   interval_seconds: 195

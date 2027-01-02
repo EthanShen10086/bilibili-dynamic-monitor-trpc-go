@@ -22,7 +22,7 @@ func TestQuietHours_DefaultsAndWindow(t *testing.T) {
 	cases := []struct {
 		h, m int
 		want bool
-	}{{1, 29, false}, {1, 30, true}, {3, 0, true}, {6, 59, true}, {7, 0, false}, {15, 0, false}}
+	}{{1, 29, false}, {1, 30, true}, {3, 0, true}, {4, 59, true}, {5, 0, false}, {6, 0, false}, {7, 0, false}, {15, 0, false}}
 	for _, c := range cases {
 		got := q.Active(time.Date(2027, 1, 2, c.h, c.m, 0, 0, sh))
 		if got != c.want {
@@ -72,6 +72,10 @@ func TestQuietHours_SlowsPollingWithinCeiling(t *testing.T) {
 	}
 	if got := a.capGovernedSuccessWait(riskErr352(), 5*time.Minute); got != 5*time.Minute {
 		t.Fatalf("errors are not capped here, got %v", got)
+	}
+	now = time.Date(2027, 1, 2, 5, 0, 0, 0, shanghai())
+	if got := a.nextWait(nil, 0); got != 60*time.Second {
+		t.Fatalf("05:00 should restore normal interval, got %v", got)
 	}
 	now = time.Date(2027, 1, 2, 12, 0, 0, 0, shanghai())
 	if got := a.nextWait(nil, 0); got != 60*time.Second {
