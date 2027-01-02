@@ -149,18 +149,41 @@ func (c *biliClient) now() time.Time {
 	return time.Now()
 }
 
+type deferRisk352Key struct{}
+
+func isAPICode352(err error) bool {
+	var be *biliError
+	return errors.As(err, &be) && be.Code == -352
+}
+
 func (c *biliClient) signed(ctx context.Context, raw string, params map[string]string, referer string) ([]byte, error) {
 	c.ensureSession(ctx)
+	// Anonymous -352 responses are classified only after the session-refresh
+	// retry, so a self-healed -352 does not inflate the unrecovered hard-risk
+	// counter that drives the Grafana Hard Risk alert.
+	deferClassify := !c.NoRiskRetry
+	reqCtx := ctx
+	if deferClassify {
+		reqCtx = context.WithValue(ctx, deferRisk352Key{}, true)
+	}
+	endpoint := biliEndpoint(raw)
+	saw352 := false
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
-		mixin, err := c.wbi(ctx, attempt > 0)
+		mixin, err := c.wbi(reqCtx, attempt > 0)
 		if err != nil {
+			if saw352 {
+				c.incRisk(endpoint, "-352")
+			}
 			return nil, err
 		}
 		query := signQuery(cloneParams(params), mixin, c.now())
-		body, err := c.get(ctx, raw+"?"+query, referer)
+		body, err := c.get(reqCtx, raw+"?"+query, referer)
 		if err != nil {
 			var be *biliError
+			if isAPICode352(err) {
+				saw352 = true
+			}
 			if !c.NoRiskRetry && errors.As(err, &be) && (be.Code == -352 || be.Code == -http.StatusPreconditionFailed) {
 				c.onRiskEvent(ctx, strconv.Itoa(be.Code))
 				if be.Code == -352 && attempt == 0 {
@@ -168,9 +191,18 @@ func (c *biliClient) signed(ctx context.Context, raw string, params map[string]s
 					continue
 				}
 			}
+			if saw352 && deferClassify {
+				c.incRisk(endpoint, "-352")
+			}
 			return nil, err
 		}
+		if saw352 && deferClassify {
+			c.incRisk(endpoint, "-352_recovered")
+		}
 		return body, nil
+	}
+	if saw352 && deferClassify {
+		c.incRisk(endpoint, "-352")
 	}
 	return nil, last
 }
@@ -404,7 +436,7 @@ func (c *biliClient) doMethod(ctx context.Context, method, raw, referer string, 
 		c.observeAPI(endpoint, "ok", start)
 		return body, nil
 	}
-	if err := c.checkAPI(endpoint, body, start); err != nil {
+	if err := c.checkAPI(ctx, endpoint, body, start); err != nil {
 		return nil, err
 	}
 	c.observeAPI(endpoint, "ok", start)
@@ -425,14 +457,17 @@ func (c *biliClient) checkHTTP(endpoint string, statusCode int, start time.Time)
 	return err
 }
 
-func (c *biliClient) checkAPI(endpoint string, body []byte, start time.Time) error {
+func (c *biliClient) checkAPI(ctx context.Context, endpoint string, body []byte, start time.Time) error {
 	err := checkBiliAPICode(body)
 	if err == nil {
 		return nil
 	}
 	var be *biliError
 	if errors.As(err, &be) && isBiliRiskAPICode(be.Code) {
-		c.incRisk(endpoint, strconv.Itoa(be.Code))
+		deferred := ctx.Value(deferRisk352Key{}) == true
+		if !deferred || be.Code != -352 {
+			c.incRisk(endpoint, strconv.Itoa(be.Code))
+		}
 		c.observeAPI(endpoint, "risk", start)
 		return err
 	}

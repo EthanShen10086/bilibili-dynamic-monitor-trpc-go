@@ -1,3 +1,20 @@
+## 2027-01-02 (-352 SESSDATA 兜底、盲区退避上限、自愈 -352 指标拆分、夜间静默时段与 AIMD 风控调节)
+
+- **匿名硬风控立即走 SESSDATA 兜底（`internal/monitor/service.go`、`internal/monitor/auth_fallback.go`）**：
+  - 修复 2027-01-02 03:42:20（UTC+8）匿名 `feed_space` 刷新会话后仍 `-352` 时直接进入约 4 分 46 秒指数退避、未调用健康 SESSDATA 兜底，导致盲区 9 分 05 秒并触发 `Blind Spot > 5m` 与「动态监控同步中断」的问题。
+  - 匿名列表返回 `-352`/`412` 等硬风控且 SESSDATA 已配置、健康、未熔断时，立即尝试一次 `auth_fallback`（仍受 180 秒冷却、每小时 12 次预算约束）；成功时记录 `list_ok`（`source: auth_fallback`，`reason: risk_control`）并复位退避。
+- **失败后退避睡眠的盲区上限（`internal/monitor/backoff.go`、`internal/monitor/service.go`）**：
+  - 硬风控退避在健康 SESSDATA 可用时被截断；并且任何失败轮询（含 `empty_feed`）之后的睡眠都会被限制在 `lastListOK + 270s` 之前发起下一次轮询（最少保留 30 秒礼貌间隔），避免夜间 195–210 秒间隔叠加一次失败把盲区推过 300 秒。
+- **自愈 `-352` 与未恢复硬风控拆分（`internal/monitor/bilibili.go`）**：
+  - 匿名签名请求的 `-352` 延迟到会话刷新重试之后再计数：重试成功记为 `dynamic_monitor_bili_risk_events_total{code="-352_recovered"}`，只有重试后仍失败才计入 `code="-352"`，因此 Grafana Hard Risk 告警只对真实未恢复的 `-352` 触发。`NoRiskRetry` 的登录态客户端仍即时计数。
+- **Asia/Shanghai 夜间静默时段自适应轮询（`internal/monitor/quiet_hours.go`、`internal/monitor/config.go`）**：
+  - 新增可选 `quiet_hours` 配置（`enabled` 默认 `true`、`timezone` 默认 `Asia/Shanghai`、`start` 默认 `01:30`、`end` 默认 `07:00`、`interval_seconds` 默认 `195`，允许 60–210），静默时段内匿名轮询间隔放缓到约 3–3.5 分钟，抖动后上限 210 秒。
+- **滑动窗口 AIMD 风控调节器（`internal/monitor/risk_governor.go`）**：
+  - 统计最近 10 次匿名列表结果中 `empty_feed`/硬风控比例；样本 ≥ 6 且比例 ≥ 35% 时把间隔提升到 180 秒（≥ 60% 时 210 秒），并在遵守会话刷新冷却的前提下主动刷新匿名 `buvid3`/`buvid4`/`bili_ticket`（至少间隔 10 分钟）；连续 3 次干净 `list_ok` 逐级回落。
+- **SESSDATA 账号安全护栏（`internal/monitor/auth_fallback.go`）**：
+  - 在既有 180 秒冷却、每小时 12 次预算、风控熔断 1 小时、登录失效熔断 6 小时之外，新增滚动 24 小时最多 48 次的日预算（`daily_budget_skipped`）。
+- **回归测试**：`TestRisk352_*`、`TestQuietHours_*`、`TestRiskGovernor_*`、`TestAuthFallback_DailyBudgetGuard` 与 `TestChaos_OvernightRiskStormSelfHealing`（模拟 03:00–05:00 约 50% `empty_feed` 与间歇 `-352`，断言最大盲区 < 5 分钟、SESSDATA 调用在预算内、风暴中发布的真实动态正常送达）。
+
 ## 2027-01-02 (common-go 接入、APP_ENV 环境硬隔离与本地蓝绿回滚发布)
 
 - **接入公共库 `github.com/EthanShen10086/bilibili-common-go@v0.1.0`**：

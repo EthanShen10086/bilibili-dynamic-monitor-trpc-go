@@ -13,6 +13,8 @@ const (
 	authFallbackStaleWindow    = 150 * time.Second
 	authFallbackMinCooldown    = 180 * time.Second
 	authFallbackHourlyBudget   = 12
+	authFallbackDailyBudget    = 48
+	authFallbackDailyWindow    = 24 * time.Hour
 	authFallbackBudgetWindow   = time.Hour
 	authCircuitOpenRisk        = time.Hour
 	authCircuitOpenExpired     = 6 * time.Hour
@@ -46,6 +48,8 @@ type authFallbackManager struct {
 	minCooldown            time.Duration
 	hourlyBudget           int
 	budgetWindow           time.Duration
+	dailyBudget            int
+	dailyWindow            time.Duration
 	riskCircuitDuration    time.Duration
 	expiredCircuitDuration time.Duration
 	healthInterval         time.Duration
@@ -54,6 +58,7 @@ type authFallbackManager struct {
 	metrics          Metrics
 	lastCall         time.Time
 	callTimes        []time.Time
+	dailyCallTimes   []time.Time
 	circuitOpenUntil time.Time
 	circuitReason    string
 	lastHealthCheck  time.Time
@@ -80,6 +85,8 @@ func newAuthFallbackManager(
 		minCooldown:            authFallbackMinCooldown,
 		hourlyBudget:           authFallbackHourlyBudget,
 		budgetWindow:           authFallbackBudgetWindow,
+		dailyBudget:            authFallbackDailyBudget,
+		dailyWindow:            authFallbackDailyWindow,
 		riskCircuitDuration:    authCircuitOpenRisk,
 		expiredCircuitDuration: authCircuitOpenExpired,
 		healthInterval:         sessdataHealthInterval,
@@ -178,6 +185,28 @@ func (m *authFallbackManager) ShouldTrigger(emptyStreak int, lastListOK time.Tim
 	return false
 }
 
+// RescueAvailable reports whether the SESSDATA fallback is configured, healthy
+// and not circuit-open. Cooldown and hourly budget are deliberately not checked
+// here: they are temporary and enforced by TryList itself.
+func (m *authFallbackManager) RescueAvailable() bool {
+	if !m.Enabled() {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.circuitOpenUntil.IsZero() && m.now().Before(m.circuitOpenUntil) {
+		return false
+	}
+	// Status 0 (unconfigured) is not rejected here: MaybeCheckHealth reports 0
+	// when no cookie checker is wired even though an auth source exists, and
+	// Enabled() already covers the truly unconfigured case.
+	switch m.status {
+	case SessDataStatusExpired, SessDataStatusCircuitOpen:
+		return false
+	}
+	return true
+}
+
 func (m *authFallbackManager) pruneCallsLocked(now time.Time) {
 	cutoff := now.Add(-m.budgetWindow)
 	keep := m.callTimes[:0]
@@ -209,8 +238,22 @@ func (m *authFallbackManager) reserveSlot(now time.Time) (string, bool) {
 	if len(m.callTimes) >= m.hourlyBudget {
 		return "budget_skipped", false
 	}
+	if m.dailyBudget > 0 {
+		cutoff := now.Add(-m.dailyWindow)
+		daily := 0
+		for _, ts := range m.dailyCallTimes {
+			if ts.After(cutoff) {
+				daily++
+			}
+		}
+		if daily >= m.dailyBudget {
+			return "daily_budget_skipped", false
+		}
+	}
 	m.lastCall = now
 	m.callTimes = append(m.callTimes, now)
+	m.dailyCallTimes = append(m.dailyCallTimes, now)
+	m.pruneDailyLocked(now)
 	return "", true
 }
 
@@ -381,4 +424,15 @@ func isAuthRiskError(err error) bool {
 	default:
 		return false
 	}
+}
+
+func (m *authFallbackManager) pruneDailyLocked(now time.Time) {
+	cutoff := now.Add(-m.dailyWindow)
+	keep := m.dailyCallTimes[:0]
+	for _, ts := range m.dailyCallTimes {
+		if ts.After(cutoff) {
+			keep = append(keep, ts)
+		}
+	}
+	m.dailyCallTimes = keep
 }
